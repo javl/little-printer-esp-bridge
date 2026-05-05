@@ -1,0 +1,19 @@
+idf_component_register(
+    SRCS
+        "main.c"
+        "wifi.c"
+        "ws_client.c"
+        "zigbee.c"
+        "protocol.c"
+        "nvs_config.c"
+    INCLUDE_DIRS "."
+    REQUIRES
+        nvs_flash
+        esp_wifi
+        esp_event
+        esp_netif
+        esp_websocket_client
+        mbedtls
+        cJSON
+        esp-zigbee-sdk
+)
