@@ -1,3 +1,6 @@
 .pio/
 sdkconfig
+sdkconfig.esp32-c6-devkitc-1
 build/
+.vscode/
+components/idf-extra-components/

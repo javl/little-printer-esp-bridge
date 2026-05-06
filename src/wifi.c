@@ -1,5 +1,6 @@
 #include "wifi.h"
 #include "config.h"
+#include "led_state.h"
 #include "esp_wifi.h"
 #include "esp_event.h"
 #include "esp_log.h"
@@ -73,6 +74,8 @@ void wifi_wait_connected(void)
                                            pdFALSE, pdFALSE, portMAX_DELAY);
     if (bits & WIFI_FAIL_BIT) {
         ESP_LOGE(TAG, "Failed to connect — restarting");
+        led_state_set(LED_ERROR);
+        vTaskDelay(pdMS_TO_TICKS(2000));  /* show red briefly before reboot */
         esp_restart();
     }
 }

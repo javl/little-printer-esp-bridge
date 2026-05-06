@@ -1,6 +1,7 @@
 #include "ws_client.h"
 #include "zigbee.h"
 #include "protocol.h"
+#include "led_state.h"
 #include "nvs_config.h"
 #include "config.h"
 #include "esp_websocket_client.h"
@@ -23,6 +24,13 @@ QueueHandle_t g_print_queue = NULL;
 static esp_websocket_client_handle_t s_client   = NULL;
 static bool                          s_connected = false;
 static char                          s_bridge_addr[17] = {0};
+static bool                          s_bridge_online_sent = false;
+
+static bool ws_uri_uses_loopback(const char *uri)
+{
+    return uri && (strstr(uri, "://127.0.0.1") != NULL ||
+                   strstr(uri, "://localhost") != NULL);
+}
 
 /* ----- helpers ----- */
 
@@ -74,18 +82,30 @@ static void ws_send_json(cJSON *root)
     }
 }
 
+static bool refresh_bridge_addr(void)
+{
+    return zigbee_get_extended_pan_id(s_bridge_addr);
+}
+
 /* ----- LP protocol outbound ----- */
 
 static void send_bridge_online(void)
 {
+    if (!refresh_bridge_addr()) {
+        ESP_LOGW(TAG, "Bridge address not ready yet; delaying bridge_online");
+        return;
+    }
+
     cJSON *msg = cJSON_CreateObject();
     cJSON_AddStringToObject(msg, "type",             "bridge_online");
     cJSON_AddStringToObject(msg, "bridge_address",   s_bridge_addr);
     cJSON_AddStringToObject(msg, "firmware_version", FIRMWARE_VERSION);
     ws_send_json(msg);
+    s_bridge_online_sent = true;
     ESP_LOGI(TAG, "→ bridge_online");
 }
 
+#if !DISABLE_ZIGBEE
 static void send_join_request(const uint8_t eui64_le[8])
 {
     char be[17];
@@ -108,7 +128,9 @@ static void send_printer_connected(const uint8_t eui64_le[8])
     cJSON_AddStringToObject(msg, "device_address", be);
     ws_send_json(msg);
     ESP_LOGI(TAG, "→ printer_connected for %s", be);
+    led_state_set(LED_PRINTER_CONNECTED);
 }
+#endif /* !DISABLE_ZIGBEE */
 
 void ws_client_send_printer_event(const uint8_t eui64_le[8], uint16_t event_code,
                                   const uint8_t *payload, size_t payload_len)
@@ -168,7 +190,7 @@ static void handle_add_key(cJSON *data)
     cJSON *dev = cJSON_GetObjectItem(data, "device_address");
     cJSON *key = cJSON_GetObjectItem(data, "key");
     cJSON *cmd = cJSON_GetObjectItem(data, "command_id");
-    if (!dev || !key) return;
+    if (!cJSON_IsString(dev) || !cJSON_IsString(key)) return;
 
     uint8_t eui64_le[8];
     be_to_eui64(dev->valuestring, eui64_le);
@@ -182,15 +204,24 @@ static void handle_add_key(cJSON *data)
     }
 
     ESP_LOGI(TAG, "← add_key for %s", dev->valuestring);
+#if !DISABLE_ZIGBEE
     zigbee_install_link_key(eui64_le, key_bytes);
+#endif
 
     /* Save paired device to NVS */
     nvs_config_save_device(eui64_le, key_bytes);
 
     cJSON *ack = cJSON_CreateObject();
-    cJSON_AddStringToObject(ack, "type",       "key_ack");
-    if (cmd && cmd->valuestring)
-        cJSON_AddStringToObject(ack, "command_id", cmd->valuestring);
+    cJSON_AddStringToObject(ack, "type", "key_ack");
+    if (cmd && cmd->valuestring) {
+        char *end;
+        long id = strtol(cmd->valuestring, &end, 10);
+        if (*end == '\0') {
+            cJSON_AddNumberToObject(ack, "command_id", (double)id);
+        } else {
+            cJSON_AddStringToObject(ack, "command_id", cmd->valuestring);
+        }
+    }
     cJSON_AddBoolToObject(ack, "success", true);
     ws_send_json(ack);
 }
@@ -200,7 +231,7 @@ static void handle_print(cJSON *data)
     cJSON *dev     = cJSON_GetObjectItem(data, "device_address");
     cJSON *payload = cJSON_GetObjectItem(data, "payload");
     cJSON *cmd     = cJSON_GetObjectItem(data, "command_id");
-    if (!dev || !payload) return;
+    if (!cJSON_IsString(dev) || !cJSON_IsString(payload)) return;
 
     /* Decode base64 payload — worst-case size: base64 len * 3/4 + 3 */
     size_t b64_len = strlen(payload->valuestring);
@@ -243,8 +274,16 @@ void ws_client_send_print_ack(const char *command_id, bool success)
 {
     cJSON *ack = cJSON_CreateObject();
     cJSON_AddStringToObject(ack, "type", "print_ack");
-    if (command_id && *command_id)
-        cJSON_AddStringToObject(ack, "command_id", command_id);
+    /* Server expects command_id as int; parse from string if possible */
+    if (command_id && *command_id) {
+        char *end;
+        long id = strtol(command_id, &end, 10);
+        if (*end == '\0') {
+            cJSON_AddNumberToObject(ack, "command_id", (double)id);
+        } else {
+            cJSON_AddStringToObject(ack, "command_id", command_id);
+        }
+    }
     cJSON_AddBoolToObject(ack, "success", success);
     ws_send_json(ack);
 }
@@ -263,6 +302,11 @@ static void dispatch_message(const char *text, int len)
             handle_add_key(data);
         } else if (strcmp(type->valuestring, "print") == 0) {
             handle_print(data);
+        } else if (strcmp(type->valuestring, "test") == 0) {
+            cJSON *val = cJSON_GetObjectItem(data, "value");
+            if (cJSON_IsNumber(val)) {
+                ESP_LOGI(TAG, "← test value=%.0f", val->valuedouble);
+            }
         } else {
             ESP_LOGD(TAG, "Unhandled type: %s", type->valuestring);
         }
@@ -272,6 +316,7 @@ static void dispatch_message(const char *text, int len)
 
 /* ----- join queue drain ----- */
 
+#if !DISABLE_ZIGBEE
 static void drain_join_queue(void)
 {
     PrinterJoinEvent ev;
@@ -283,6 +328,7 @@ static void drain_join_queue(void)
         }
     }
 }
+#endif /* !DISABLE_ZIGBEE */
 
 /* ----- WebSocket event handler ----- */
 
@@ -295,16 +341,26 @@ static void ws_event_handler(void *arg, esp_event_base_t base,
     case WEBSOCKET_EVENT_CONNECTED:
         ESP_LOGI(TAG, "WebSocket connected");
         s_connected = true;
+        s_bridge_online_sent = false;
+        led_state_set(LED_ZIGBEE_UP);
         send_bridge_online();
         break;
 
     case WEBSOCKET_EVENT_DISCONNECTED:
-        ESP_LOGW(TAG, "WebSocket disconnected");
+        ESP_LOGW(TAG, "WebSocket disconnected (esp_err=0x%x, sock_errno=%d, tls_err=%d, tls_flags=%d, ws_status=%d)",
+                 d->error_handle.esp_tls_last_esp_err,
+                 d->error_handle.esp_transport_sock_errno,
+                 d->error_handle.esp_tls_stack_err,
+                 d->error_handle.esp_tls_cert_verify_flags,
+                 d->error_handle.esp_ws_handshake_status_code);
         s_connected = false;
+        s_bridge_online_sent = false;
+        led_state_set(LED_WIFI_CONNECTING);
         break;
 
     case WEBSOCKET_EVENT_DATA:
         if (d->op_code == 1 && d->data_len > 0) { /* text frame */
+            ESP_LOGI(TAG, "← %d bytes: %.*s", d->data_len, d->data_len, d->data_ptr);
             dispatch_message(d->data_ptr, d->data_len);
         }
         break;
@@ -322,28 +378,58 @@ static void ws_event_handler(void *arg, esp_event_base_t base,
 
 void ws_client_task(void *arg)
 {
-    /* Wait until bridge_addr is populated by zigbee stack */
+    /* Give Zigbee startup a moment before the first connection attempt. */
     vTaskDelay(pdMS_TO_TICKS(2000));
-    zigbee_get_extended_pan_id(s_bridge_addr);
+    refresh_bridge_addr();
 
     uint32_t backoff_ms = 1000;
 
     while (1) {
         ESP_LOGI(TAG, "Connecting to %s", LP_SERVER_URL);
 
+        if (ws_uri_uses_loopback(LP_SERVER_URL)) {
+            ESP_LOGE(TAG, "LP_SERVER_URL points at loopback; on the ESP, 127.0.0.1/localhost is the device itself, not your WebSocket server");
+        }
+
         esp_websocket_client_config_t ws_cfg = {
-            .uri         = LP_SERVER_URL,
-            .subprotocol = LP_SUBPROTOCOL,
+            .uri                    = LP_SERVER_URL,
+            .subprotocol            = LP_SUBPROTOCOL,
+            .transport              = WEBSOCKET_TRANSPORT_OVER_TCP,
+            .buffer_size            = 1024,
+            .network_timeout_ms     = LP_NETWORK_TIMEOUT_MS,
+            .ping_interval_sec      = 10,
+            .disable_auto_reconnect = true,
         };
+
         s_client = esp_websocket_client_init(&ws_cfg);
         esp_websocket_register_events(s_client, WEBSOCKET_EVENT_ANY,
                                       ws_event_handler, NULL);
         esp_websocket_client_start(s_client);
 
-        /* Poll while connected: drain join queue and yield */
+        /* The client connects asynchronously. Wait for either a successful
+         * connection followed by a later disconnect, or an initial connect timeout.
+         */
+        bool connected_once = false;
+        TickType_t connect_deadline = xTaskGetTickCount() +
+                                      pdMS_TO_TICKS(LP_NETWORK_TIMEOUT_MS + 2000);
+
         while (true) {
-            if (!esp_websocket_client_is_connected(s_client)) break;
-            drain_join_queue();
+            if (esp_websocket_client_is_connected(s_client)) {
+                connected_once = true;
+                backoff_ms = 1000;
+                if (!s_bridge_online_sent) {
+                    send_bridge_online();
+                }
+#if !DISABLE_ZIGBEE
+                drain_join_queue();
+#endif
+            } else if (connected_once) {
+                break;
+            } else if ((int32_t)(xTaskGetTickCount() - connect_deadline) >= 0) {
+                ESP_LOGW(TAG, "WebSocket connect timed out");
+                break;
+            }
+
             vTaskDelay(pdMS_TO_TICKS(100));
         }
 

@@ -6,14 +6,35 @@
 
 static const char *TAG = "nvs_config";
 static const char *NS  = "lp_bridge";
+static const char *ZB_STORAGE_PARTITION = "zb_storage";
+
+static void init_nvs_partition(const char *partition_name)
+{
+    esp_err_t err;
+
+    if (partition_name) {
+        err = nvs_flash_init_partition(partition_name);
+    } else {
+        err = nvs_flash_init();
+    }
+
+    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        if (partition_name) {
+            ESP_ERROR_CHECK(nvs_flash_erase_partition(partition_name));
+            err = nvs_flash_init_partition(partition_name);
+        } else {
+            ESP_ERROR_CHECK(nvs_flash_erase());
+            err = nvs_flash_init();
+        }
+    }
+
+    ESP_ERROR_CHECK(err);
+}
 
 void nvs_config_init(void)
 {
-    esp_err_t err = nvs_flash_init();
-    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-        nvs_flash_erase();
-        nvs_flash_init();
-    }
+    init_nvs_partition(NULL);
+    init_nvs_partition(ZB_STORAGE_PARTITION);
 }
 
 bool nvs_config_load_device(uint8_t eui64_out[8], uint8_t key_out[16])

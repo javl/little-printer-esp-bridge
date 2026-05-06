@@ -6,14 +6,16 @@ idf_component_register(
         "zigbee.c"
         "protocol.c"
         "nvs_config.c"
+        "led_state.c"
     INCLUDE_DIRS "."
     REQUIRES
         nvs_flash
         esp_wifi
         esp_event
         esp_netif
-        esp_websocket_client
         mbedtls
-        cJSON
-        esp-zigbee-sdk
+        json
+        esp-zigbee-lib
+        esp_websocket_client
+        esp_driver_rmt
 )

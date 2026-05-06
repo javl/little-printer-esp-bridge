@@ -43,7 +43,8 @@ void zigbee_install_link_key(const uint8_t eui64_le[8], const uint8_t key[16]);
  * Returns true on success, false if any block fails after retries.
  */
 bool zigbee_send_print_job(const uint8_t eui64_le[8],
-                           const uint8_t **blocks, const size_t *block_sizes, int n_blocks);
+                           const uint8_t **blocks, const size_t *block_sizes,
+                           int n_blocks, bool wait_for_ack);
 
 /* Register short address after a printer joins (called from join handler). */
 void zigbee_register_short_addr(const uint8_t eui64_le[8], uint16_t short_addr);
@@ -51,5 +52,5 @@ void zigbee_register_short_addr(const uint8_t eui64_le[8], uint16_t short_addr);
 /* Pre-install key for a known device before the Zigbee stack starts. */
 void zigbee_preinstall_key(const uint8_t eui64_le[8], const uint8_t key[16]);
 
-/* Return the extended PAN ID as a hex string (16 chars + null). */
-void zigbee_get_extended_pan_id(char out[17]);
+/* Return the extended PAN ID as a hex string (16 chars + null) if valid. */
+bool zigbee_get_extended_pan_id(char out[17]);
