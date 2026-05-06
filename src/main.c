@@ -73,6 +73,7 @@ static void print_task(void *arg)
 
 void app_main(void)
 {
+    vTaskDelay(pdMS_TO_TICKS(2000)); // small delay to allow the serial monitor to connect before logs start
     led_state_init();
     nvs_config_init();
 
