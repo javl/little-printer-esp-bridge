@@ -43,6 +43,10 @@
 #define DISABLE_WIFI 0
 #define DISABLE_ZIGBEE 0
 
+/* Set to 1 to use the original Berg Cloud / Sirius protocol
+ * ("bergcloud-bridge-v1") instead of the custom "little-printer-v1" protocol. */
+#define LP_LEGACY_MODE 0
+
 /* Onboard WS2812 RGB LED on ESP32-C6-DevKitC-1 */
 #define LED_STATUS_GPIO  8
 #define LED_BRIGHTNESS   12     /* percent (0–100); 12 % is comfortable indoors */

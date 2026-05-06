@@ -26,6 +26,10 @@ static bool                          s_connected = false;
 static char                          s_bridge_addr[17] = {0};
 static bool                          s_bridge_online_sent = false;
 
+/* Reassembly buffer for large WebSocket messages that arrive in chunks */
+static char  *s_ws_buf     = NULL;
+static size_t s_ws_buf_cap = 0;
+
 static bool ws_uri_uses_loopback(const char *uri)
 {
     return uri && (strstr(uri, "://127.0.0.1") != NULL ||
@@ -97,12 +101,23 @@ static void send_bridge_online(void)
     }
 
     cJSON *msg = cJSON_CreateObject();
+#if LP_LEGACY_MODE
+    cJSON_AddStringToObject(msg, "type",           "BridgeEvent");
+    cJSON_AddStringToObject(msg, "bridge_address", s_bridge_addr);
+    cJSON_AddNumberToObject(msg, "timestamp",      0);
+    cJSON *jp = cJSON_AddObjectToObject(msg, "json_payload");
+    cJSON_AddStringToObject(jp, "name",             "power_on");
+    cJSON_AddStringToObject(jp, "model",            "A");
+    cJSON_AddStringToObject(jp, "firmware_version", FIRMWARE_VERSION);
+    ESP_LOGI(TAG, "→ BridgeEvent power_on");
+#else
     cJSON_AddStringToObject(msg, "type",             "bridge_online");
     cJSON_AddStringToObject(msg, "bridge_address",   s_bridge_addr);
     cJSON_AddStringToObject(msg, "firmware_version", FIRMWARE_VERSION);
+    ESP_LOGI(TAG, "→ bridge_online");
+#endif
     ws_send_json(msg);
     s_bridge_online_sent = true;
-    ESP_LOGI(TAG, "→ bridge_online");
 }
 
 #if !DISABLE_ZIGBEE
@@ -111,11 +126,20 @@ static void send_join_request(const uint8_t eui64_le[8])
     char be[17];
     eui64_to_be(eui64_le, be);
     cJSON *msg = cJSON_CreateObject();
+#if LP_LEGACY_MODE
+    cJSON_AddStringToObject(msg, "type",           "BridgeEvent");
+    cJSON_AddStringToObject(msg, "bridge_address", s_bridge_addr);
+    cJSON *jp = cJSON_AddObjectToObject(msg, "json_payload");
+    cJSON_AddStringToObject(jp, "name",           "encryption_key_required");
+    cJSON_AddStringToObject(jp, "device_address", be);
+    ESP_LOGI(TAG, "→ BridgeEvent encryption_key_required for %s", be);
+#else
     cJSON_AddStringToObject(msg, "type",           "printer_join_request");
     cJSON_AddStringToObject(msg, "bridge_address", s_bridge_addr);
     cJSON_AddStringToObject(msg, "device_address", be);
-    ws_send_json(msg);
     ESP_LOGI(TAG, "→ printer_join_request for %s", be);
+#endif
+    ws_send_json(msg);
 }
 
 static void send_printer_connected(const uint8_t eui64_le[8])
@@ -123,11 +147,20 @@ static void send_printer_connected(const uint8_t eui64_le[8])
     char be[17];
     eui64_to_be(eui64_le, be);
     cJSON *msg = cJSON_CreateObject();
+#if LP_LEGACY_MODE
+    cJSON_AddStringToObject(msg, "type",           "BridgeEvent");
+    cJSON_AddStringToObject(msg, "bridge_address", s_bridge_addr);
+    cJSON *jp = cJSON_AddObjectToObject(msg, "json_payload");
+    cJSON_AddStringToObject(jp, "name",           "device_connect");
+    cJSON_AddStringToObject(jp, "device_address", be);
+    ESP_LOGI(TAG, "→ BridgeEvent device_connect for %s", be);
+#else
     cJSON_AddStringToObject(msg, "type",           "printer_connected");
     cJSON_AddStringToObject(msg, "bridge_address", s_bridge_addr);
     cJSON_AddStringToObject(msg, "device_address", be);
-    ws_send_json(msg);
     ESP_LOGI(TAG, "→ printer_connected for %s", be);
+#endif
+    ws_send_json(msg);
     led_state_set(LED_PRINTER_CONNECTED);
 }
 #endif /* !DISABLE_ZIGBEE */
@@ -176,10 +209,18 @@ void ws_client_send_printer_event(const uint8_t eui64_le[8], uint16_t event_code
     eui64_to_be(eui64_le, be);
 
     cJSON *msg = cJSON_CreateObject();
+#if LP_LEGACY_MODE
+    cJSON_AddStringToObject(msg, "type",           "DeviceEvent");
+    cJSON_AddStringToObject(msg, "bridge_address", s_bridge_addr);
+    cJSON_AddStringToObject(msg, "device_address", be);
+    cJSON_AddStringToObject(msg, "binary_payload", b64);
+    cJSON_AddNumberToObject(msg, "timestamp",      0);
+#else
     cJSON_AddStringToObject(msg, "type",           "printer_event");
     cJSON_AddStringToObject(msg, "bridge_address", s_bridge_addr);
     cJSON_AddStringToObject(msg, "device_address", be);
     cJSON_AddStringToObject(msg, "payload",        b64);
+#endif
     ws_send_json(msg);
 }
 
@@ -187,10 +228,23 @@ void ws_client_send_printer_event(const uint8_t eui64_le[8], uint16_t event_code
 
 static void handle_add_key(cJSON *data)
 {
+#if LP_LEGACY_MODE
+    /* BridgeCommand: {command_id(int), json_payload:{name, params:{device_address, encryption_key}}} */
+    cJSON *cmd = cJSON_GetObjectItem(data, "command_id");
+    cJSON *jp  = cJSON_GetObjectItem(data, "json_payload");
+    if (!jp) return;
+    cJSON *params = cJSON_GetObjectItem(jp, "params");
+    if (!params) return;
+    cJSON *dev = cJSON_GetObjectItem(params, "device_address");
+    cJSON *key = cJSON_GetObjectItem(params, "encryption_key");
+    if (!cJSON_IsString(dev) || !cJSON_IsString(key)) return;
+#else
+    /* add_key: {device_address, key, command_id(string)} */
     cJSON *dev = cJSON_GetObjectItem(data, "device_address");
     cJSON *key = cJSON_GetObjectItem(data, "key");
     cJSON *cmd = cJSON_GetObjectItem(data, "command_id");
     if (!cJSON_IsString(dev) || !cJSON_IsString(key)) return;
+#endif
 
     uint8_t eui64_le[8];
     be_to_eui64(dev->valuestring, eui64_le);
@@ -212,8 +266,16 @@ static void handle_add_key(cJSON *data)
     nvs_config_save_device(eui64_le, key_bytes);
 
     cJSON *ack = cJSON_CreateObject();
+#if LP_LEGACY_MODE
+    cJSON_AddStringToObject(ack, "type",           "BridgeCommandResponse");
+    cJSON_AddStringToObject(ack, "bridge_address", s_bridge_addr);
+    if (cJSON_IsNumber(cmd))
+        cJSON_AddNumberToObject(ack, "command_id", cmd->valuedouble);
+    cJSON_AddNumberToObject(ack, "return_code", 0);
+    cJSON_AddNumberToObject(ack, "timestamp",   0);
+#else
     cJSON_AddStringToObject(ack, "type", "key_ack");
-    if (cmd && cmd->valuestring) {
+    if (cmd && cJSON_IsString(cmd)) {
         char *end;
         long id = strtol(cmd->valuestring, &end, 10);
         if (*end == '\0') {
@@ -223,14 +285,19 @@ static void handle_add_key(cJSON *data)
         }
     }
     cJSON_AddBoolToObject(ack, "success", true);
+#endif
     ws_send_json(ack);
 }
 
 static void handle_print(cJSON *data)
 {
-    cJSON *dev     = cJSON_GetObjectItem(data, "device_address");
+    cJSON *dev = cJSON_GetObjectItem(data, "device_address");
+    cJSON *cmd = cJSON_GetObjectItem(data, "command_id");
+#if LP_LEGACY_MODE
+    cJSON *payload = cJSON_GetObjectItem(data, "binary_payload");
+#else
     cJSON *payload = cJSON_GetObjectItem(data, "payload");
-    cJSON *cmd     = cJSON_GetObjectItem(data, "command_id");
+#endif
     if (!cJSON_IsString(dev) || !cJSON_IsString(payload)) return;
 
     /* Decode base64 payload — worst-case size: base64 len * 3/4 + 3 */
@@ -248,8 +315,13 @@ static void handle_print(cJSON *data)
 
     PrintJob job = { 0 };
     be_to_eui64(dev->valuestring, job.eui64_le);
-    if (cmd && cmd->valuestring)
+#if LP_LEGACY_MODE
+    if (cJSON_IsNumber(cmd))
+        snprintf(job.command_id, sizeof(job.command_id), "%.0f", cmd->valuedouble);
+#else
+    if (cmd && cJSON_IsString(cmd))
         strlcpy(job.command_id, cmd->valuestring, sizeof(job.command_id));
+#endif
     job.payload     = raw;
     job.payload_len = raw_len;
 
@@ -259,20 +331,48 @@ static void handle_print(cJSON *data)
     if (xQueueSend(g_print_queue, &job, pdMS_TO_TICKS(1000)) != pdTRUE) {
         ESP_LOGE(TAG, "print_queue full, dropping job");
         free(raw);
-        /* Send failure ack immediately if we can't queue */
         cJSON *ack = cJSON_CreateObject();
+#if LP_LEGACY_MODE
+        cJSON_AddStringToObject(ack, "type",           "DeviceCommandResponse");
+        cJSON_AddStringToObject(ack, "bridge_address", s_bridge_addr);
+        cJSON_AddStringToObject(ack, "device_address", dev->valuestring);
+        if (cJSON_IsNumber(cmd))
+            cJSON_AddNumberToObject(ack, "command_id", cmd->valuedouble);
+        cJSON_AddNumberToObject(ack, "return_code", 0xE0); /* RSP_QUEUE_FULL */
+        cJSON_AddNumberToObject(ack, "timestamp",   0);
+#else
         cJSON_AddStringToObject(ack, "type", "print_ack");
-        if (cmd && cmd->valuestring)
+        if (cmd && cJSON_IsString(cmd))
             cJSON_AddStringToObject(ack, "command_id", cmd->valuestring);
         cJSON_AddBoolToObject(ack, "success", false);
+#endif
         ws_send_json(ack);
     }
     /* Success ack is sent by print_task via ws_client_send_print_ack() */
 }
 
-void ws_client_send_print_ack(const char *command_id, bool success)
+void ws_client_send_print_ack(const char *command_id, const uint8_t eui64_le[8], bool success)
 {
     cJSON *ack = cJSON_CreateObject();
+#if LP_LEGACY_MODE
+    char be[17];
+    eui64_to_be(eui64_le, be);
+    cJSON_AddStringToObject(ack, "type",           "DeviceCommandResponse");
+    cJSON_AddStringToObject(ack, "bridge_address", s_bridge_addr);
+    cJSON_AddStringToObject(ack, "device_address", be);
+    if (command_id && *command_id) {
+        char *end;
+        long id = strtol(command_id, &end, 10);
+        if (*end == '\0') {
+            cJSON_AddNumberToObject(ack, "command_id", (double)id);
+        } else {
+            cJSON_AddStringToObject(ack, "command_id", command_id);
+        }
+    }
+    cJSON_AddNumberToObject(ack, "return_code", success ? 0 : 1);
+    cJSON_AddNumberToObject(ack, "timestamp",   0);
+#else
+    (void)eui64_le;
     cJSON_AddStringToObject(ack, "type", "print_ack");
     /* Server expects command_id as int; parse from string if possible */
     if (command_id && *command_id) {
@@ -285,6 +385,7 @@ void ws_client_send_print_ack(const char *command_id, bool success)
         }
     }
     cJSON_AddBoolToObject(ack, "success", success);
+#endif
     ws_send_json(ack);
 }
 
@@ -297,7 +398,16 @@ static void dispatch_message(const char *text, int len)
     }
 
     cJSON *type = cJSON_GetObjectItem(data, "type");
-    if (type && type->valuestring) {
+    if (type && cJSON_IsString(type)) {
+#if LP_LEGACY_MODE
+        if (strcmp(type->valuestring, "DeviceCommand") == 0) {
+            handle_print(data);
+        } else if (strcmp(type->valuestring, "BridgeCommand") == 0) {
+            handle_add_key(data);
+        } else {
+            ESP_LOGD(TAG, "Unhandled type: %s", type->valuestring);
+        }
+#else
         if (strcmp(type->valuestring, "add_key") == 0) {
             handle_add_key(data);
         } else if (strcmp(type->valuestring, "print") == 0) {
@@ -310,6 +420,7 @@ static void dispatch_message(const char *text, int len)
         } else {
             ESP_LOGD(TAG, "Unhandled type: %s", type->valuestring);
         }
+#endif
     }
     cJSON_Delete(data);
 }
@@ -329,6 +440,44 @@ static void drain_join_queue(void)
     }
 }
 #endif /* !DISABLE_ZIGBEE */
+
+/* Accumulate a (potentially multi-chunk) text frame and dispatch when complete.
+ * ESP-IDF splits messages larger than buffer_size into multiple DATA events,
+ * all with op_code=1 but different payload_offset values. */
+static void ws_data_accumulate(const esp_websocket_event_data_t *d)
+{
+    if (d->data_len <= 0) return;
+
+    if (d->payload_offset == 0) {
+        size_t need = (size_t)d->payload_len + 1;
+        if (need > s_ws_buf_cap) {
+            free(s_ws_buf);
+            s_ws_buf = malloc(need);
+            if (!s_ws_buf) {
+                s_ws_buf_cap = 0;
+                ESP_LOGE(TAG, "OOM for %d-byte WS message", d->payload_len);
+                return;
+            }
+            s_ws_buf_cap = need;
+        }
+    }
+
+    if (!s_ws_buf) return;
+
+    size_t offset = (size_t)d->payload_offset;
+    size_t chunk  = (size_t)d->data_len;
+    if (offset + chunk > s_ws_buf_cap - 1) {
+        ESP_LOGW(TAG, "WS reassembly overflow");
+        return;
+    }
+    memcpy(s_ws_buf + offset, d->data_ptr, chunk);
+
+    if (offset + chunk >= (size_t)d->payload_len) {
+        s_ws_buf[d->payload_len] = '\0';
+        ESP_LOGI(TAG, "← %d bytes", d->payload_len);
+        dispatch_message(s_ws_buf, d->payload_len);
+    }
+}
 
 /* ----- WebSocket event handler ----- */
 
@@ -359,10 +508,8 @@ static void ws_event_handler(void *arg, esp_event_base_t base,
         break;
 
     case WEBSOCKET_EVENT_DATA:
-        if (d->op_code == 1 && d->data_len > 0) { /* text frame */
-            ESP_LOGI(TAG, "← %d bytes: %.*s", d->data_len, d->data_len, d->data_ptr);
-            dispatch_message(d->data_ptr, d->data_len);
-        }
+        if (d->op_code == 1 && d->data_len > 0) /* text frame, possibly chunked */
+            ws_data_accumulate(d);
         break;
 
     case WEBSOCKET_EVENT_ERROR:
@@ -393,9 +540,13 @@ void ws_client_task(void *arg)
 
         esp_websocket_client_config_t ws_cfg = {
             .uri                    = LP_SERVER_URL,
+#if LP_LEGACY_MODE
+            .subprotocol            = "bergcloud-bridge-v1",
+#else
             .subprotocol            = LP_SUBPROTOCOL,
+#endif
             .transport              = WEBSOCKET_TRANSPORT_OVER_TCP,
-            .buffer_size            = 1024,
+            .buffer_size            = 4096,
             .network_timeout_ms     = LP_NETWORK_TIMEOUT_MS,
             .ping_interval_sec      = 10,
             .disable_auto_reconnect = true,

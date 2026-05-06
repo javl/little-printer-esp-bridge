@@ -29,5 +29,6 @@ void ws_client_task(void *arg);
 void ws_client_send_printer_event(const uint8_t eui64_le[8], uint16_t event_code,
                                   const uint8_t *payload, size_t payload_len);
 
-/* Send print_ack after print_task completes a job. */
-void ws_client_send_print_ack(const char *command_id, bool success);
+/* Send print_ack after print_task completes a job.
+ * eui64_le is only used in LP_LEGACY_MODE (DeviceCommandResponse needs device_address). */
+void ws_client_send_print_ack(const char *command_id, const uint8_t eui64_le[8], bool success);

@@ -4,6 +4,7 @@
 #include "led_state.h"
 #include "esp_log.h"
 #include "esp_mac.h"
+#include "esp_coex_i154.h"
 #include "esp_zigbee_attribute.h"
 #include "aps/esp_zigbee_aps.h"
 #include "esp_zigbee_cluster.h"
@@ -312,6 +313,10 @@ bool zigbee_send_print_job(const uint8_t eui64_le[8],
 
     uint8_t block_id = 0;
 
+    /* Raise 802.15.4 coexistence priority so WiFi doesn't grab the radio
+     * during the ZCL ACK window. Restored to MIDDLE after the job. */
+    esp_coex_ieee802154_txrx_pti_set(IEEE802154_HIGH);
+
     for (int i = 0; i < n_blocks; i++) {
         bool block_ok = false;
         for (int attempt = 0; attempt < 4 && !block_ok; attempt++) {
@@ -356,7 +361,7 @@ bool zigbee_send_print_job(const uint8_t eui64_le[8],
 
             if (wait_for_ack) {
                 EventBits_t bits = xEventGroupWaitBits(s_zcl_events, ZCL_ACK_BIT,
-                                                       pdTRUE, pdFALSE, pdMS_TO_TICKS(10000));
+                                                       pdTRUE, pdFALSE, pdMS_TO_TICKS(2000));
                 if (!(bits & ZCL_ACK_BIT)) {
                     ESP_LOGW(TAG, "Block %d ACK timeout (attempt %d)", i, attempt + 1);
                     continue;
@@ -372,11 +377,14 @@ bool zigbee_send_print_job(const uint8_t eui64_le[8],
 
         if (!block_ok) {
             ESP_LOGE(TAG, "Block %d failed after 4 attempts", i);
+            esp_coex_ieee802154_txrx_pti_set(IEEE802154_MIDDLE);
             return false;
         }
 
         block_id = (block_id == 255) ? 1 : (block_id + 1);
     }
+
+    esp_coex_ieee802154_txrx_pti_set(IEEE802154_MIDDLE);
     return true;
 }
 

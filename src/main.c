@@ -63,7 +63,7 @@ static void print_task(void *arg)
             ESP_LOGE(TAG, "Print job failed (cmd=%s)", job.command_id);
         }
 
-        ws_client_send_print_ack(job.command_id, ok);
+        ws_client_send_print_ack(job.command_id, job.eui64_le, ok);
         free(job.payload);
     }
 }
