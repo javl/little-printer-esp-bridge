@@ -49,5 +49,5 @@
 
 /* Onboard WS2812 RGB LED on ESP32-C6-DevKitC-1 */
 #define LED_STATUS_GPIO  8
-#define LED_BRIGHTNESS   12     /* percent (0–100); 12 % is comfortable indoors */
+#define LED_BRIGHTNESS   5     /* percent (0–100); Doesn't have to be bright to be visible */
 
