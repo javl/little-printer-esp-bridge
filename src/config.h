@@ -4,11 +4,17 @@
  * ("bergcloud-bridge-v1") instead of the custom "little-printer-v1" protocol. */
 #define LP_LEGACY_MODE 1
 
+#if !LP_LEGACY_MODE
+
 #define LP_SERVER_URL    "ws://192.168.1.50:5000/api/v1/connection"
 #define LP_SUBPROTOCOL   "little-printer-v1"
 
-#define LP_SERVER_URL_LEGACY    "wss://littleprinter.nordprojects.co/api/v1/connection"
-#define LP_SUBPROTOCOL_LEGACY   "bergcloud-bridge-v1"
+#else
+
+#define LP_SERVER_URL    "wss://littleprinter.nordprojects.co/api/v1/connection"
+#define LP_SUBPROTOCOL   "bergcloud-bridge-v1"
+
+#endif
 
 #define WIFI_SSID        ""
 #define WIFI_PASS        ""

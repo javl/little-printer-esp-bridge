@@ -5,6 +5,7 @@
 #include "nvs_config.h"
 #include "config.h"
 #include "esp_websocket_client.h"
+#include "esp_crt_bundle.h"
 #include "esp_log.h"
 #include "cJSON.h"
 #include "mbedtls/base64.h"
@@ -106,9 +107,15 @@ static void send_bridge_online(void)
     cJSON_AddStringToObject(msg, "bridge_address", s_bridge_addr);
     cJSON_AddNumberToObject(msg, "timestamp",      0);
     cJSON *jp = cJSON_AddObjectToObject(msg, "json_payload");
-    cJSON_AddStringToObject(jp, "name",             "power_on");
-    cJSON_AddStringToObject(jp, "model",            "A");
-    cJSON_AddStringToObject(jp, "firmware_version", FIRMWARE_VERSION);
+    cJSON_AddStringToObject(jp, "name",              "power_on");
+    cJSON_AddStringToObject(jp, "model",             "B");
+    cJSON_AddStringToObject(jp, "firmware_version",  FIRMWARE_VERSION);
+    cJSON_AddStringToObject(jp, "ncp_version",       "");
+    cJSON_AddStringToObject(jp, "local_ip_address",  "");
+    cJSON_AddStringToObject(jp, "mac_address",       "");
+    cJSON_AddStringToObject(jp, "uptime",            "0.00 0.00");
+    cJSON_AddStringToObject(jp, "uboot_environment", "");
+    cJSON_AddObjectToObject(jp, "network_info");
     ESP_LOGI(TAG, "→ BridgeEvent power_on");
 #else
     cJSON_AddStringToObject(msg, "type",             "bridge_online");
@@ -540,14 +547,14 @@ void ws_client_task(void *arg)
         }
 
         esp_websocket_client_config_t ws_cfg = {
-#if !LP_LEGACY_MODE
             .uri                    = LP_SERVER_URL,
             .subprotocol            = LP_SUBPROTOCOL,
-#else
-            .uri                    = LP_SERVER_URL_LEGACY,
-            .subprotocol            = LP_SUBPROTOCOL_LEGACY,
-#endif
+#if !LP_LEGACY_MODE
             .transport              = WEBSOCKET_TRANSPORT_OVER_TCP,
+#else
+            .transport              = WEBSOCKET_TRANSPORT_OVER_SSL,
+            .crt_bundle_attach      = esp_crt_bundle_attach,
+#endif
             .buffer_size            = 4096,
             .network_timeout_ms     = LP_NETWORK_TIMEOUT_MS,
             .ping_interval_sec      = 10,
