@@ -62,9 +62,18 @@ static void print_task(void *arg)
         ESP_LOGI(TAG, "Sending %d block(s) to printer (cmd=%s)", n_blocks, job.command_id);
 
 #if !DISABLE_ZIGBEE
+#if LP_LEGACY_MODE
+        /* The original Berg Cloud bridge always waits for CMD_RESPONSE per block — there is no
+         * "skip ACK" concept in the original firmware. In the Sirius binary payload, bytes [2:4]
+         * are the LP command ID (uint16 LE), so SetDeliveryAndPrint (0x0001) gives payload[2]=0x01,
+         * which would falsely match the personality-skip check below and disable ACKs for every
+         * normal print. Always wait in legacy mode to match the original bridge behaviour. */
+        bool wait_for_ack = true;
+#else
         /* LP command byte at payload[2]: 0x01=personality/face (no ZCL ACK), 0x11=regular print */
         uint8_t lp_cmd = (job.payload_len > 2) ? job.payload[2] : 0x11;
         bool wait_for_ack = (lp_cmd != 0x01);
+#endif
         bool ok = zigbee_send_print_job(job.eui64_le, block_offsets, block_sizes, n_blocks, wait_for_ack);
 #else
         bool ok = true; /* Zigbee disabled: fake success */
