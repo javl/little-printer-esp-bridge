@@ -16,6 +16,7 @@ idf_component_register(
         mbedtls
         json
         esp-zigbee-lib
+        esp_coex
         esp_websocket_client
         esp_driver_rmt
 )

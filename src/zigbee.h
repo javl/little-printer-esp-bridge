@@ -54,3 +54,4 @@ void zigbee_preinstall_key(const uint8_t eui64_le[8], const uint8_t key[16]);
 
 /* Return the extended PAN ID as a hex string (16 chars + null) if valid. */
 bool zigbee_get_extended_pan_id(char out[17]);
+

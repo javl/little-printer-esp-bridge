@@ -48,6 +48,12 @@ bool nvs_config_load_device(uint8_t eui64_out[8], uint8_t key_out[16])
     nvs_close(h);
     if (ok) {
         ESP_LOGI(TAG, "Loaded paired device from NVS");
+        ESP_LOGI(TAG, "NVS device eui64=%02x:%02x:%02x:%02x:%02x:%02x:%02x:%02x",
+                 eui64_out[7], eui64_out[6], eui64_out[5], eui64_out[4],
+                 eui64_out[3], eui64_out[2], eui64_out[1], eui64_out[0]);
+        ESP_LOGI(TAG, "NVS key first4=%02x%02x%02x%02x last4=%02x%02x%02x%02x",
+                 key_out[0], key_out[1], key_out[2], key_out[3],
+                 key_out[12], key_out[13], key_out[14], key_out[15]);
     }
     return ok;
 }

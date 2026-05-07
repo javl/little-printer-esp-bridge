@@ -5,11 +5,14 @@
 #include "esp_log.h"
 #include "esp_mac.h"
 #include "esp_coex_i154.h"
+#include "esp_coexist.h"
 #include "esp_zigbee_attribute.h"
 #include "aps/esp_zigbee_aps.h"
 #include "esp_zigbee_cluster.h"
 #include "esp_zigbee_core.h"
 #include "zcl/esp_zigbee_zcl_basic.h"
+#include "ezbee/zcl/zcl_core.h"
+#include "ezbee/aps.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/event_groups.h"
@@ -241,6 +244,105 @@ void zigbee_install_link_key(const uint8_t eui64_le[8], const uint8_t key[16])
     }
 }
 
+/* ----- APS data indication sniffer (fires for every incoming APS frame, before ZCL) ----- */
+
+static bool aps_data_indication_handler(const ezb_apsde_data_ind_t *ind)
+{
+    ESP_LOGI(TAG, "APS IND: src=0x%04x cluster=0x%04x profile=0x%04x "
+             "src_ep=%d dst_ep=%d status=0x%02x sec_status=0x%02x lqi=%d asdu_len=%u",
+             ind->src_address.u.short_addr,
+             ind->cluster_id, ind->profile_id,
+             ind->src_endpoint, ind->dst_endpoint,
+             ind->status, ind->security_status, ind->lqi, ind->asdu_length);
+    if (ind->asdu && ind->asdu_length > 0) {
+        ESP_LOG_BUFFER_HEX(TAG, ind->asdu, ind->asdu_length);
+    }
+
+    /* The printer sends ZCL frames without APS security. The ZCL layer drops
+     * APS-unsecured frames, so we parse and dispatch cluster 0xFF00 events here. */
+    if (ind->status != 0 || ind->cluster_id != CLUSTER_ID || ind->profile_id != PROFILE_ID) {
+        return false;
+    }
+
+    const uint8_t *asdu   = ind->asdu;
+    uint16_t       asdu_len = ind->asdu_length;
+    uint16_t       src_short = ind->src_address.u.short_addr;
+
+    if (!asdu || asdu_len < 3) return false;
+
+    uint8_t fc      = asdu[0];
+    bool    mfr_spc = (fc & 0x04) != 0;
+    bool    global  = (fc & 0x03) == 0x00;
+    uint8_t hdr_len = mfr_spc ? 5 : 3;
+
+    if (asdu_len <= hdr_len) return false;
+
+    uint8_t cmd_id = asdu[hdr_len - 1];
+
+    /* ZCL Default Response (global cmd 0x0B): used as print-block ACK */
+    if (global && cmd_id == 0x0B && asdu_len >= (uint16_t)(hdr_len + 2)) {
+        uint8_t rsp_to_cmd  = asdu[hdr_len];
+        uint8_t status_code = asdu[hdr_len + 1];
+        if (rsp_to_cmd == ZCL_CMD_ID) {
+            s_zcl_return_code = status_code;
+            xEventGroupSetBits(s_zcl_events, ZCL_ACK_BIT);
+            ESP_LOGI(TAG, "← ZCL Default Response (APS-unsecured) status=0x%02x", status_code);
+        }
+        return true;
+    }
+
+    /* Cluster-specific frame: printer events and cmd responses */
+    const uint8_t *payload     = asdu + hdr_len;
+    size_t         payload_len = asdu_len - hdr_len;
+
+    if (payload_len < 2) return false;
+
+    uint16_t event_code;
+    memcpy(&event_code, payload, 2);
+
+    if (event_code == EVENT_CMD_RESPONSE) {
+        s_zcl_return_code = (payload_len > 10) ? payload[10] : 0xFF;
+        xEventGroupSetBits(s_zcl_events, ZCL_ACK_BIT);
+        ESP_LOGI(TAG, "← ZCL CMD_RESPONSE (APS-unsecured) rc=0x%02x", s_zcl_return_code);
+        return true;
+    }
+
+    if (event_code == EVENT_HEARTBEAT || event_code == EVENT_DID_PRINT ||
+        event_code == EVENT_DID_POWER_ON) {
+        uint8_t src_eui64[8] = {0};
+        if (!find_eui64_by_short_addr(src_short, src_eui64)) {
+            if (esp_zb_ieee_address_by_short(src_short, src_eui64) == ESP_OK) {
+                zigbee_register_short_addr(src_eui64, src_short);
+            } else {
+                ESP_LOGW(TAG, "APS IND: EUI64 unknown for 0x%04x", src_short);
+            }
+        }
+        ESP_LOGI(TAG, "← ZCL event 0x%04x (APS-unsecured) from 0x%04x", event_code, src_short);
+        if (g_printer_event_cb) {
+            g_printer_event_cb(src_eui64, event_code, payload, payload_len);
+        }
+        return true;
+    }
+
+    ESP_LOGW(TAG, "APS IND: unhandled event_code=0x%04x len=%zu from 0x%04x",
+             event_code, payload_len, src_short);
+    return false;
+}
+
+/* ----- raw ZCL frame sniffer (fires before cluster routing, after APS decrypt) ----- */
+
+static bool zcl_raw_frame_handler(const ezb_zcl_raw_frame_t *f)
+{
+    ESP_LOGI(TAG, "RAW ZCL: cluster=0x%04x profile=0x%04x src_short=0x%04x src_ep=%d dst_ep=%d cmd=0x%02x mfr=0x%04x rssi=%d len=%u",
+             f->header->cluster_id, f->header->profile_id,
+             f->header->src_addr.u.short_addr,
+             f->header->src_ep, f->header->dst_ep,
+             f->header->cmd_id, f->header->manuf_code,
+             f->header->rssi, f->payload_length);
+    ESP_LOG_BUFFER_HEX(TAG, f->payload, f->payload_length);
+    return false; /* don't consume — let stack continue routing */
+}
+
 /* ----- incoming ZCL handler ----- */
 
 /*
@@ -257,17 +359,49 @@ void zigbee_install_link_key(const uint8_t eui64_le[8], const uint8_t key[16])
 static esp_err_t core_action_handler(esp_zb_core_action_callback_id_t callback_id,
                                      const void *message)
 {
-    if (callback_id != ESP_ZB_CORE_CMD_CUSTOM_CLUSTER_REQ_CB_ID)
+    ESP_LOGI(TAG, "core_action_handler: callback_id=0x%x", (unsigned)callback_id);
+
+    /* ZCL Default Response: printer ZCL stack sends this (general frame, cmd 0x0B)
+     * when dis_default_resp=0 and no cluster-specific response is generated.
+     * Routes to DEFAULT_RESP_CB_ID, NOT to REQ_CB_ID. */
+    if (callback_id == ESP_ZB_CORE_CMD_DEFAULT_RESP_CB_ID) {
+        const esp_zb_zcl_cmd_default_resp_message_t *resp =
+            (const esp_zb_zcl_cmd_default_resp_message_t *)message;
+        ESP_LOGI(TAG, "ZCL Default Response: resp_to_cmd=0x%02x status=0x%02x",
+                 resp->resp_to_cmd, resp->status_code);
+        if (resp->resp_to_cmd == ZCL_CMD_ID) {
+            s_zcl_return_code = resp->status_code;
+            xEventGroupSetBits(s_zcl_events, ZCL_ACK_BIT);
+        }
         return ESP_OK;
+    }
+
+    if (callback_id != ESP_ZB_CORE_CMD_CUSTOM_CLUSTER_REQ_CB_ID &&
+        callback_id != ESP_ZB_CORE_CMD_CUSTOM_CLUSTER_RESP_CB_ID) {
+        ESP_LOGW(TAG, "core_action_handler: unhandled callback_id=0x%x", (unsigned)callback_id);
+        return ESP_OK;
+    }
 
     const esp_zb_zcl_custom_cluster_command_message_t *msg =
         (const esp_zb_zcl_custom_cluster_command_message_t *)message;
 
-    if (msg->info.cluster != CLUSTER_ID)
+    ESP_LOGI(TAG, "Custom cluster msg: cluster=0x%04x profile=0x%04x src_short=0x%04x dst_ep=%d cb_type=%s",
+             msg->info.cluster, msg->info.profile,
+             msg->info.src_address.u.short_addr, msg->info.dst_endpoint,
+             callback_id == ESP_ZB_CORE_CMD_CUSTOM_CLUSTER_REQ_CB_ID ? "REQ" : "RESP");
+
+    if (msg->info.cluster != CLUSTER_ID) {
+        ESP_LOGW(TAG, "Custom cluster: cluster 0x%04x != expected 0x%04x, ignoring",
+                 msg->info.cluster, CLUSTER_ID);
         return ESP_OK;
+    }
 
     const uint8_t *payload     = (const uint8_t *)msg->data.value;
     size_t         payload_len = msg->data.size;
+
+    ESP_LOGI(TAG, "Payload len=%zu event_code_candidate=0x%04x", payload_len,
+             payload_len >= 2 ? (uint16_t)(payload[0] | ((uint16_t)payload[1] << 8)) : 0xFFFFu);
+    ESP_LOG_BUFFER_HEX(TAG, payload, payload_len);
 
     if (payload_len < 2) return ESP_OK;
 
@@ -281,8 +415,8 @@ static esp_err_t core_action_handler(esp_zb_core_action_callback_id_t callback_i
         return ESP_OK;
     }
 
-    if ((event_code == EVENT_HEARTBEAT || event_code == EVENT_DID_PRINT ||
-         event_code == EVENT_DID_POWER_ON) && g_printer_event_cb) {
+    if (event_code == EVENT_HEARTBEAT || event_code == EVENT_DID_PRINT ||
+        event_code == EVENT_DID_POWER_ON) {
         /* The SDK typically provides only a short address in ZCL callbacks.
          * Look up the EUI64 from the address map so the server gets the correct
          * device_address (it was registered there on DEVICE_ANNCE). */
@@ -294,7 +428,14 @@ static esp_err_t core_action_handler(esp_zb_core_action_callback_id_t callback_i
             ESP_LOGW(TAG, "Short addr 0x%04x not in map, using raw addr field", src_short);
         }
         ESP_LOGI(TAG, "← ZCL event 0x%04x from node 0x%04x", event_code, src_short);
-        g_printer_event_cb(src_eui64, event_code, payload, payload_len);
+        if (g_printer_event_cb) {
+            g_printer_event_cb(src_eui64, event_code, payload, payload_len);
+        } else {
+            ESP_LOGW(TAG, "g_printer_event_cb is NULL — event dropped");
+        }
+    } else {
+        ESP_LOGW(TAG, "Unknown event_code=0x%04x from 0x%04x len=%zu",
+                 event_code, msg->info.src_address.u.short_addr, payload_len);
     }
     return ESP_OK;
 }
@@ -312,10 +453,6 @@ bool zigbee_send_print_job(const uint8_t eui64_le[8],
     }
 
     uint8_t block_id = 0;
-
-    /* Raise 802.15.4 coexistence priority so WiFi doesn't grab the radio
-     * during the ZCL ACK window. Restored to MIDDLE after the job. */
-    esp_coex_ieee802154_txrx_pti_set(IEEE802154_HIGH);
 
     for (int i = 0; i < n_blocks; i++) {
         bool block_ok = false;
@@ -339,7 +476,7 @@ bool zigbee_send_print_job(const uint8_t eui64_le[8],
                 .cluster_id      = CLUSTER_ID,
                 .manuf_specific  = 1,
                 .direction       = ESP_ZB_ZCL_CMD_DIRECTION_TO_SRV,
-                .dis_default_resp = 0,
+                .dis_default_resp = wait_for_ack ? 0 : 1,
                 .manuf_code      = MANUFACTURER_ID,
                 .custom_cmd_id   = ZCL_CMD_ID,
                 .data.type       = ESP_ZB_ZCL_ATTR_TYPE_OCTET_STRING,
@@ -361,7 +498,7 @@ bool zigbee_send_print_job(const uint8_t eui64_le[8],
 
             if (wait_for_ack) {
                 EventBits_t bits = xEventGroupWaitBits(s_zcl_events, ZCL_ACK_BIT,
-                                                       pdTRUE, pdFALSE, pdMS_TO_TICKS(2000));
+                                                       pdTRUE, pdFALSE, pdMS_TO_TICKS(5000));
                 if (!(bits & ZCL_ACK_BIT)) {
                     ESP_LOGW(TAG, "Block %d ACK timeout (attempt %d)", i, attempt + 1);
                     continue;
@@ -377,14 +514,12 @@ bool zigbee_send_print_job(const uint8_t eui64_le[8],
 
         if (!block_ok) {
             ESP_LOGE(TAG, "Block %d failed after 4 attempts", i);
-            esp_coex_ieee802154_txrx_pti_set(IEEE802154_MIDDLE);
             return false;
         }
 
         block_id = (block_id == 255) ? 1 : (block_id + 1);
     }
 
-    esp_coex_ieee802154_txrx_pti_set(IEEE802154_MIDDLE);
     return true;
 }
 
@@ -422,7 +557,7 @@ void esp_zb_app_signal_handler(esp_zb_app_signal_t *signal_struct)
     case ESP_ZB_BDB_SIGNAL_DEVICE_REBOOT:
     case ESP_ZB_BDB_SIGNAL_STEERING:
         if (err == ESP_OK) {
-#ifdef FORCE_FACTORY_RESET
+#if FORCE_FACTORY_RESET
             if (sig == ESP_ZB_BDB_SIGNAL_DEVICE_REBOOT) {
                 ESP_LOGW(TAG, "FORCE_FACTORY_RESET set — wiping Zigbee NVS and rebooting...");
                 esp_zb_factory_reset(); /* does not return */
@@ -470,6 +605,7 @@ void esp_zb_app_signal_handler(esp_zb_app_signal_t *signal_struct)
                      ZIGBEE_PRIMARY_CHANNEL, ZIGBEE_PERMIT_JOIN_DURATION);
             s_stack_ready = true;
             led_state_set(LED_ZIGBEE_UP);
+            esp_coex_ieee802154_txrx_pti_set(IEEE802154_HIGH);
             for (int i = 0; i < MAX_PENDING_KEYS; i++) {
                 if (s_pending_keys[i].valid) {
                     do_install_link_key(s_pending_keys[i].eui64, s_pending_keys[i].key);
@@ -503,23 +639,86 @@ void esp_zb_app_signal_handler(esp_zb_app_signal_t *signal_struct)
             (esp_zb_zdo_signal_device_update_params_t *)
             esp_zb_app_signal_get_params(signal_struct->p_app_signal);
 
-        ESP_LOGI(TAG, "Device update: node=0x%04x status=0x%02x tc_action=0x%02x",
-                 update->short_addr, update->status, update->tc_action);
+        const char *status_str =
+            (update->status == 0x00) ? "SECURE_REJOIN" :
+            (update->status == 0x01) ? "UNSECURE_JOIN" :
+            (update->status == 0x02) ? "DEVICE_LEFT"   :
+            (update->status == 0x03) ? "TC_REJOIN"     : "?";
+        ESP_LOGI(TAG, "Device update: node=0x%04x status=0x%02x(%s) tc_action=0x%02x",
+                 update->short_addr, update->status, status_str, update->tc_action);
 
-        /* status=0x01 = UNSECURED_JOIN: new device joining for the first time.
-         * With link_key_exchange_required=false, tc_action is always 0x00 (allow)
-         * even when no link key is installed yet. The printer still can't decrypt
-         * the transport key until we install its link key, so trigger
-         * printer_join_request here so the server sends add_key before the
-         * printer retries. Keep the DENY check as a belt-and-suspenders fallback. */
+        /* Register short↔EUI64 mapping immediately; DEVICE_ANNCE may not follow for
+         * SECURE_REJOIN after coordinator restart. Skip DEVICE_LEFT (0x02). */
+        if (update->status != 0x02) {
+            zigbee_register_short_addr(update->long_addr, update->short_addr);
+        }
+
+        /* UNSECURE_JOIN (0x01): new device — trigger printer_join_request so server
+        * sends add_key before the printer retries. Also catch explicit DENY. */
         if (update->status == 0x01 || update->tc_action == ESP_ZB_ZDO_TC_ACTION_DENY) {
             PrinterJoinEvent ev = { 0 };
             ev.node_id = update->short_addr;
             memcpy(ev.eui64_le, update->long_addr, 8);
             ev.policy_decision = DENY_JOIN;
             ESP_LOGI(TAG, "Queueing join_request: node=0x%04x (status=0x%02x tc_action=0x%02x)",
-                     ev.node_id, update->status, update->tc_action);
+                ev.node_id, update->status, update->tc_action);
             if (g_join_queue) xQueueSend(g_join_queue, &ev, 0);
+        }
+        /* DEVICE_LEFT (0x02): printer explicitly left — warn so we can see it in logs */
+        if (update->status == 0x02) {
+            ESP_LOGW(TAG, "Printer left network: node=0x%04x", update->short_addr);
+        }
+        /* TC_REJOIN (0x03): printer rejoining via TC — DEVICE_ANNCE will follow */
+        if (update->status == 0x03) {
+            ESP_LOGI(TAG, "Printer rejoining via TC: node=0x%04x", update->short_addr);
+        }
+        break;
+    }
+
+    case ESP_ZB_ZDO_SIGNAL_LEAVE_INDICATION: {
+        /* A child/neighbour sent a Leave command (explicit depart). */
+        esp_zb_zdo_signal_leave_indication_params_t *leave =
+            (esp_zb_zdo_signal_leave_indication_params_t *)
+            esp_zb_app_signal_get_params(signal_struct->p_app_signal);
+        if (leave) {
+            ESP_LOGW(TAG, "Device leave indication: node=0x%04x rejoin=%d "
+                     "eui64=%02x%02x%02x%02x%02x%02x%02x%02x",
+                     leave->short_addr, leave->rejoin,
+                     leave->device_addr[7], leave->device_addr[6],
+                     leave->device_addr[5], leave->device_addr[4],
+                     leave->device_addr[3], leave->device_addr[2],
+                     leave->device_addr[1], leave->device_addr[0]);
+        } else {
+            ESP_LOGW(TAG, "Device leave indication (no params)");
+        }
+        break;
+    }
+
+    case ESP_ZB_ZDO_DEVICE_UNAVAILABLE: {
+        /* Stack could not reach device (no MAC/APS ACK, no response to addr request). */
+        esp_zb_zdo_device_unavailable_params_t *unavail =
+            (esp_zb_zdo_device_unavailable_params_t *)
+            esp_zb_app_signal_get_params(signal_struct->p_app_signal);
+        if (unavail) {
+            ESP_LOGW(TAG, "Device unavailable: node=0x%04x "
+                     "eui64=%02x%02x%02x%02x%02x%02x%02x%02x",
+                     unavail->short_addr,
+                     unavail->long_addr[7], unavail->long_addr[6],
+                     unavail->long_addr[5], unavail->long_addr[4],
+                     unavail->long_addr[3], unavail->long_addr[2],
+                     unavail->long_addr[1], unavail->long_addr[0]);
+        }
+        break;
+    }
+
+    case ESP_ZB_ZDO_SIGNAL_DEVICE_AUTHORIZED: {
+        /* Fires after TC completes (or fails) link-key exchange for a joining device. */
+        esp_zb_zdo_signal_device_authorized_params_t *auth =
+            (esp_zb_zdo_signal_device_authorized_params_t *)
+            esp_zb_app_signal_get_params(signal_struct->p_app_signal);
+        if (auth) {
+            ESP_LOGI(TAG, "Device authorized: node=0x%04x auth_type=%d auth_status=%d",
+                     auth->short_addr, auth->authorization_type, auth->authorization_status);
         }
         break;
     }
@@ -529,8 +728,7 @@ void esp_zb_app_signal_handler(esp_zb_app_signal_t *signal_struct)
         break;
 
     case ESP_ZB_NWK_SIGNAL_DEVICE_ASSOCIATED: {
-        /* Fires at MAC/NWK level when any device (even with wrong key) tries to associate.
-         * Logging this helps diagnose why printer may fail before ZDO DEVICE_ANNCE. */
+        /* Fires at MAC/NWK level when any device (even with wrong key) tries to associate. */
         esp_zb_zdo_signal_device_annce_params_t *assoc =
             (esp_zb_zdo_signal_device_annce_params_t *)
             esp_zb_app_signal_get_params(signal_struct->p_app_signal);
@@ -544,7 +742,6 @@ void esp_zb_app_signal_handler(esp_zb_app_signal_t *signal_struct)
     }
 
     default:
-        /* Log at INFO during debugging so we can see ALL stack activity */
         ESP_LOGI(TAG, "Unhandled signal: 0x%x err=%s", sig, esp_err_to_name(err));
         break;
     }
@@ -570,6 +767,9 @@ void zigbee_init(void)
         .nwk_cfg.zczr_cfg.max_children = 10,
     };
     esp_zb_init(&zb_cfg);
+#if !DISABLE_WIFI
+    esp_coex_wifi_i154_enable();
+#endif
     zigbee_apply_reference_bridge_settings();
 
     esp_zb_ext_pan_id_t ext_pan_id = {0};
@@ -582,6 +782,8 @@ void zigbee_init(void)
     }
 
     esp_zb_core_action_handler_register(core_action_handler);
+    ezb_zcl_raw_command_handler_register(zcl_raw_frame_handler);
+    ezb_apsde_data_indication_handler_register(aps_data_indication_handler);
 
     esp_zb_basic_cluster_cfg_t basic_cfg = {
         .zcl_version = ESP_ZB_ZCL_BASIC_ZCL_VERSION_DEFAULT_VALUE,
@@ -638,7 +840,6 @@ void zigbee_init(void)
 
 void zigbee_task(void *arg)
 {
-    zigbee_init();
     ESP_ERROR_CHECK(esp_zb_start(false));
     esp_zb_stack_main_loop();
     vTaskDelete(NULL);

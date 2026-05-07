@@ -63,6 +63,7 @@ void wifi_init_sta(void)
     esp_wifi_set_mode(WIFI_MODE_STA);
     esp_wifi_set_config(WIFI_IF_STA, &wifi_cfg);
     esp_wifi_start();
+    esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
     esp_wifi_connect();
     ESP_LOGI(TAG, "Connecting to %s...", WIFI_SSID);
 }

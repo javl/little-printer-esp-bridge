@@ -1,11 +1,18 @@
 #pragma once
 
+/* Set to 1 to use the original Berg Cloud / Sirius protocol
+ * ("bergcloud-bridge-v1") instead of the custom "little-printer-v1" protocol. */
+#define LP_LEGACY_MODE 1
+
+#define LP_SERVER_URL    "ws://192.168.1.50:5000/api/v1/connection"
+#define LP_SUBPROTOCOL   "little-printer-v1"
+
+#define LP_SERVER_URL_LEGACY    "wss://littleprinter.nordprojects.co/api/v1/connection"
+#define LP_SUBPROTOCOL_LEGACY   "bergcloud-bridge-v1"
+
 #define WIFI_SSID        ""
 #define WIFI_PASS        ""
-#define LP_SERVER_URL    "ws://192.168.1.50:5000/api/v1/connection"
-// #define LP_SERVER_URL    "wss://littleprinter.nordprojects.co/api/v1/connection"
-#define LP_SUBPROTOCOL   "little-printer-v1"
-// #define LP_NETWORK_TIMEOUT_MS 10000
+
 #define LP_NETWORK_TIMEOUT_MS 2000
 #define LP_RECONNECT_TIMEOUT_MS 1000
 
@@ -42,10 +49,6 @@
 /* Set to 1 to skip WiFi + WebSocket (Zigbee-only mode for testing). */
 #define DISABLE_WIFI 0
 #define DISABLE_ZIGBEE 0
-
-/* Set to 1 to use the original Berg Cloud / Sirius protocol
- * ("bergcloud-bridge-v1") instead of the custom "little-printer-v1" protocol. */
-#define LP_LEGACY_MODE 0
 
 /* Onboard WS2812 RGB LED on ESP32-C6-DevKitC-1 */
 #define LED_STATUS_GPIO  8

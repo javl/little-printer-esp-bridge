@@ -413,10 +413,11 @@ static void dispatch_message(const char *text, int len)
         } else if (strcmp(type->valuestring, "print") == 0) {
             handle_print(data);
         } else if (strcmp(type->valuestring, "test") == 0) {
-            cJSON *val = cJSON_GetObjectItem(data, "value");
-            if (cJSON_IsNumber(val)) {
-                ESP_LOGI(TAG, "← test value=%.0f", val->valuedouble);
-            }
+            // don't print this test value for now
+            // cJSON *val = cJSON_GetObjectItem(data, "value");
+            // if (cJSON_IsNumber(val)) {
+            //     ESP_LOGI(TAG, "← test value=%.0f", val->valuedouble);
+            // }
         } else {
             ESP_LOGD(TAG, "Unhandled type: %s", type->valuestring);
         }
@@ -539,11 +540,12 @@ void ws_client_task(void *arg)
         }
 
         esp_websocket_client_config_t ws_cfg = {
+#if !LP_LEGACY_MODE
             .uri                    = LP_SERVER_URL,
-#if LP_LEGACY_MODE
-            .subprotocol            = "bergcloud-bridge-v1",
-#else
             .subprotocol            = LP_SUBPROTOCOL,
+#else
+            .uri                    = LP_SERVER_URL_LEGACY,
+            .subprotocol            = LP_SUBPROTOCOL_LEGACY,
 #endif
             .transport              = WEBSOCKET_TRANSPORT_OVER_TCP,
             .buffer_size            = 4096,

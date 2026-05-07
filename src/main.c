@@ -7,7 +7,6 @@
 #include "wifi.h"
 #include "ws_client.h"
 #endif
-#include "esp_coexist.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -15,9 +14,7 @@
 #include <stdlib.h>
 #include <stdbool.h>
 
-#if !DISABLE_WIFI
 static const char *TAG = "main";
-#endif
 
 
 #if !DISABLE_WIFI
@@ -31,6 +28,23 @@ static void on_printer_event(const uint8_t eui64_le[8], uint16_t event_code,
 }
 #endif /* !DISABLE_ZIGBEE */
 
+#endif /* !DISABLE_WIFI */
+
+#if !DISABLE_ZIGBEE && DISABLE_WIFI
+/* Debug-only callback: log printer events to serial when WiFi is disabled */
+static void on_printer_event_debug(const uint8_t eui64_le[8], uint16_t event_code,
+                                   const uint8_t *payload, size_t payload_len)
+{
+    ESP_LOGI(TAG, "PRINTER EVENT 0x%04x eui64=%02x:%02x:%02x:%02x:%02x:%02x:%02x:%02x len=%zu",
+             event_code,
+             eui64_le[7], eui64_le[6], eui64_le[5], eui64_le[4],
+             eui64_le[3], eui64_le[2], eui64_le[1], eui64_le[0],
+             payload_len);
+    ESP_LOG_BUFFER_HEX(TAG, payload, payload_len);
+}
+#endif /* !DISABLE_ZIGBEE && DISABLE_WIFI */
+
+#if !DISABLE_WIFI
 /* ----- print task ----- */
 
 static void print_task(void *arg)
@@ -77,10 +91,6 @@ void app_main(void)
     led_state_init();
     nvs_config_init();
 
-#if !DISABLE_WIFI && !DISABLE_ZIGBEE
-    esp_coex_wifi_i154_enable();
-#endif
-
 #if !DISABLE_ZIGBEE
     g_join_queue  = xQueueCreate(8, sizeof(PrinterJoinEvent));
 #endif
@@ -94,21 +104,27 @@ void app_main(void)
     if (nvs_config_load_device(eui64, key)) {
         zigbee_preinstall_key(eui64, key);
     }
+    zigbee_init();
+#endif
+
+#if !DISABLE_ZIGBEE
+    /* Register printer event callback — outside DISABLE_WIFI guard so
+     * heartbeats are logged even when WiFi/WebSocket are disabled. */
+#if !DISABLE_WIFI
+    g_printer_event_cb = on_printer_event;
+#else
+    g_printer_event_cb = on_printer_event_debug;
+#endif
 #endif
 
 #if !DISABLE_WIFI
-    /* Register printer event callback */
-#if !DISABLE_ZIGBEE
-    g_printer_event_cb = on_printer_event;
-#endif
-
     wifi_init_sta();
     wifi_wait_connected();
 #endif
 
 #if !DISABLE_ZIGBEE
     /* Zigbee task: highest priority — stack needs timely iteration */
-    xTaskCreate(zigbee_task,    "zigbee",    8192, NULL, 5, NULL);
+    xTaskCreate(zigbee_task, "zigbee", 8192, NULL, 5, NULL);
 #endif
 #if !DISABLE_WIFI
     /* WebSocket task */
