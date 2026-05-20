@@ -104,8 +104,8 @@ static bool parse_extended_pan_id(const char *hex, esp_zb_ext_pan_id_t out)
         if (end != &byte_str[2] || value < 0 || value > 0xFF) {
             return false;
         }
-        /* hex string is big-endian (MSB first); esp_zb_ext_pan_id_t is little-endian (LSB at [0]) */
-        out[7 - i] = (uint8_t)value;
+        /* hex string is little-endian (LSB first); esp_zb_ext_pan_id_t is also LE */
+        out[i] = (uint8_t)value;
     }
 
     return true;
@@ -132,21 +132,19 @@ static bool build_extended_pan_id(char out[17])
             return false;
         }
 
-        /* Manual test override point: replace the final 4 bytes here if you want
-         * to force a specific Extended PAN ID instead of using the MAC-derived suffix.
-         */
-        snprintf(out, 17, "%s%02x%02x%02x%02x",
-                 ZIGBEE_EXTENDED_PAN_ID_PREFIX,
-                 factory_mac[2], factory_mac[3], factory_mac[4], factory_mac[5]);
+        /* LE format: 4 random-ish bytes (LSB first) then BERG suffix.
+         * Use factory MAC bytes in reverse order as the LE prefix. */
+        snprintf(out, 17, "%02x%02x%02x%02x%s",
+                 factory_mac[5], factory_mac[4], factory_mac[3], factory_mac[2],
+                 ZIGBEE_EXTENDED_PAN_ID_SUFFIX);
         return true;
     }
 
-    /* Manual test override point: replace the final 4 bytes here if you want
-     * to force a specific Extended PAN ID instead of using the MAC-derived suffix.
-     */
-    snprintf(out, 17, "%s%02x%02x%02x%02x",
-             ZIGBEE_EXTENDED_PAN_ID_PREFIX,
-             ieee_mac[4], ieee_mac[5], ieee_mac[6], ieee_mac[7]);
+    /* LE format: 4 random-ish bytes (LSB first) then BERG suffix.
+     * Use IEEE MAC bytes in reverse order as the LE prefix. */
+    snprintf(out, 17, "%02x%02x%02x%02x%s",
+             ieee_mac[7], ieee_mac[6], ieee_mac[5], ieee_mac[4],
+             ZIGBEE_EXTENDED_PAN_ID_SUFFIX);
     return true;
 }
 
@@ -566,27 +564,28 @@ void esp_zb_app_signal_handler(esp_zb_app_signal_t *signal_struct)
             /* After NVS restore (DEVICE_REBOOT), the stack uses the stored EPAN/channel.
              * Any esp_zb_set_extended_pan_id() / esp_zb_set_primary_network_channel_set()
              * calls in zigbee_init() are IGNORED for restored networks.
-             * Verify the actual running EPAN starts with the BERG prefix.
+             * Verify the actual running EPAN ends with the BERG suffix (LE format).
              * If not, wipe Zigbee NVS and reboot so the next startup forms fresh. */
             if (sig == ESP_ZB_BDB_SIGNAL_DEVICE_REBOOT) {
                 esp_zb_ext_pan_id_t running_epan = {0};
                 esp_zb_get_extended_pan_id(running_epan);
-                /* Build running_hex in big-endian (MSB first) to match ZIGBEE_EXTENDED_PAN_ID string.
-                 * running_epan[] is little-endian (LSB at [0]), so iterate in reverse. */
+                /* Build running_hex in little-endian (LSB first) to match ZIGBEE_EXTENDED_PAN_ID string.
+                 * running_epan[] is also LE (LSB at [0]), so iterate forward. */
                 char running_hex[17] = {0};
                 for (int i = 0; i < 8; i++) {
-                    snprintf(running_hex + i * 2, 3, "%02x", running_epan[7 - i]);
+                    snprintf(running_hex + i * 2, 3, "%02x", running_epan[i]);
                 }
                 uint8_t running_ch = esp_zb_get_current_channel();
                 ESP_LOGI(TAG, "Restored network: EPAN=%s channel=%u", running_hex, running_ch);
 
                 /* When a full EPAN is configured, validate all 16 chars.
-                 * When using MAC-derived EPAN, validate only the BERG prefix. */
-                const char *epan_check = (strlen(ZIGBEE_EXTENDED_PAN_ID) == 16)
-                                         ? ZIGBEE_EXTENDED_PAN_ID
-                                         : ZIGBEE_EXTENDED_PAN_ID_PREFIX;
-                bool epan_ok = (strncasecmp(running_hex, epan_check,
-                                            strlen(epan_check)) == 0);
+                 * When using MAC-derived EPAN, validate only the BERG suffix (chars 8-15 in LE). */
+                bool epan_ok;
+                if (strlen(ZIGBEE_EXTENDED_PAN_ID) == 16) {
+                    epan_ok = (strncasecmp(running_hex, ZIGBEE_EXTENDED_PAN_ID, 16) == 0);
+                } else {
+                    epan_ok = (strncasecmp(running_hex + 8, ZIGBEE_EXTENDED_PAN_ID_SUFFIX, 8) == 0);
+                }
                 bool ch_ok   = (running_ch == ZIGBEE_PRIMARY_CHANNEL);
                 if (!epan_ok || !ch_ok) {
                     ESP_LOGW(TAG,

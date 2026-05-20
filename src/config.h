@@ -6,8 +6,9 @@
 
 #if !LP_LEGACY_MODE
 
-#define LP_SERVER_URL    "ws://192.168.1.50:5000/api/v1/connection"
+#define LP_SERVER_URL    "wss://littleprinter.jaspervanloenen.com/api/v1/connection"
 #define LP_SUBPROTOCOL   "little-printer-v1"
+
 
 #else
 
@@ -22,16 +23,16 @@
 #define LP_NETWORK_TIMEOUT_MS 2000
 #define LP_RECONNECT_TIMEOUT_MS 1000
 
-/* Full 16-hex-char EPAN. When non-empty, used directly (no MAC derivation).
- * Matches the Python bridge config.json so the previously-paired printer
- * can rejoin without a factory reset.
+/* Full 16-hex-char EPAN in little-endian format (LSB first), matching the
+ * Python bridge config.json extended_pan_id. When non-empty, used directly
+ * (no MAC derivation). Lets previously-paired printer rejoin without factory reset.
  * TODO: set to "" once printer is re-paired fresh with this bridge;
  *       the MAC-derived EPAN is unique per device and correct long-term. */
-#define ZIGBEE_EXTENDED_PAN_ID "42455247254904e3"
+#define ZIGBEE_EXTENDED_PAN_ID ""
 
-/* Prefix used for MAC-derived EPAN (fallback when ZIGBEE_EXTENDED_PAN_ID is "")
- * and for NVS restore validation. */
-#define ZIGBEE_EXTENDED_PAN_ID_PREFIX "42455247"
+/* BERG bytes in little-endian (byte positions 4-7 of LE EPAN array).
+ * Used as suffix for MAC-derived EPANs and for NVS restore validation. */
+#define ZIGBEE_EXTENDED_PAN_ID_SUFFIX "47524542"
 
 /* Match the channel the printer is paired to (scanned from running Python bridge). */
 #define ZIGBEE_PRIMARY_CHANNEL 15
@@ -56,7 +57,11 @@
 #define DISABLE_WIFI 0
 #define DISABLE_ZIGBEE 0
 
-/* Onboard WS2812 RGB LED on ESP32-C6-DevKitC-1 */
+/* LED: WS2812 RGB on DevKitC-1 (GPIO8), simple active-low LED on Seeed XIAO (GPIO15) */
+#ifdef BOARD_SEEED_XIAO
+#define LED_STATUS_GPIO  15
+#else
 #define LED_STATUS_GPIO  8
-#define LED_BRIGHTNESS   5     /* percent (0–100); Doesn't have to be bright to be visible */
+#endif
+#define LED_BRIGHTNESS   5     /* percent (0–100); WS2812 only, ignored on Seeed */
 

@@ -546,15 +546,14 @@ void ws_client_task(void *arg)
             ESP_LOGE(TAG, "LP_SERVER_URL points at loopback; on the ESP, 127.0.0.1/localhost is the device itself, not your WebSocket server");
         }
 
+        bool uri_uses_tls = (strncmp(LP_SERVER_URL, "wss://", 6) == 0);
+
         esp_websocket_client_config_t ws_cfg = {
             .uri                    = LP_SERVER_URL,
             .subprotocol            = LP_SUBPROTOCOL,
-#if !LP_LEGACY_MODE
-            .transport              = WEBSOCKET_TRANSPORT_OVER_TCP,
-#else
-            .transport              = WEBSOCKET_TRANSPORT_OVER_SSL,
-            .crt_bundle_attach      = esp_crt_bundle_attach,
-#endif
+            .transport              = uri_uses_tls ? WEBSOCKET_TRANSPORT_OVER_SSL
+                                                   : WEBSOCKET_TRANSPORT_OVER_TCP,
+            .crt_bundle_attach      = uri_uses_tls ? esp_crt_bundle_attach : NULL,
             .buffer_size            = 4096,
             .network_timeout_ms     = LP_NETWORK_TIMEOUT_MS,
             .ping_interval_sec      = 10,

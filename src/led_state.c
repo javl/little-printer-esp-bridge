@@ -1,15 +1,14 @@
 /*
- * LED status indicator — drives the single WS2812 RGB LED on the
- * ESP32-C6-DevKitC-1 (GPIO8) via the RMT TX peripheral.
+ * LED status indicator.
+ * - ESP32-C6-DevKitC-1: WS2812 RGB LED on GPIO8 via RMT TX peripheral.
+ * - Seeed XIAO ESP32-C6: simple active-low LED on GPIO15 via GPIO.
  *
- * Encoder logic adapted from ESP-IDF examples/peripherals/rmt/led_strip
+ * WS2812 encoder logic adapted from ESP-IDF examples/peripherals/rmt/led_strip
  * (Apache-2.0 licence, Espressif Systems).
  */
 
 #include "led_state.h"
 #include "config.h"
-#include "driver/rmt_tx.h"
-#include "driver/rmt_encoder.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -18,13 +17,77 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef BOARD_SEEED_XIAO
+#include "driver/gpio.h"
+#else
+#include "driver/rmt_tx.h"
+#include "driver/rmt_encoder.h"
+#endif
+
 static const char *TAG = "led";
 
+static atomic_int s_state = LED_WIFI_CONNECTING;
+
 /* ------------------------------------------------------------------ */
-/* WS2812 RMT encoder                                                  */
+/* Seeed XIAO: simple active-low GPIO LED                              */
 /* ------------------------------------------------------------------ */
 
-#define WS2812_RESOLUTION_HZ  10000000UL   /* 10 MHz → 0.1 µs/tick */
+#ifdef BOARD_SEEED_XIAO
+
+static void led_on(void)  { gpio_set_level(LED_STATUS_GPIO, 0); }
+static void led_off(void) { gpio_set_level(LED_STATUS_GPIO, 1); }
+
+static void led_task(void *arg)
+{
+    bool blink_on = false;
+    for (;;) {
+        led_state_t st = (led_state_t)atomic_load(&s_state);
+        switch (st) {
+        case LED_WIFI_CONNECTING:
+            blink_on = !blink_on;
+            if (blink_on) led_on(); else led_off();
+            vTaskDelay(pdMS_TO_TICKS(500));
+            break;
+        case LED_ZIGBEE_UP:
+        case LED_PRINTER_CONNECTED:
+            led_on();
+            vTaskDelay(pdMS_TO_TICKS(500));
+            break;
+        case LED_ERROR:
+            blink_on = !blink_on;
+            if (blink_on) led_on(); else led_off();
+            vTaskDelay(pdMS_TO_TICKS(250));
+            break;
+        default:
+            led_off();
+            vTaskDelay(pdMS_TO_TICKS(500));
+            break;
+        }
+    }
+}
+
+void led_state_init(void)
+{
+    gpio_config_t io_conf = {
+        .pin_bit_mask  = (1ULL << LED_STATUS_GPIO),
+        .mode          = GPIO_MODE_OUTPUT,
+        .pull_up_en    = GPIO_PULLUP_DISABLE,
+        .pull_down_en  = GPIO_PULLDOWN_DISABLE,
+        .intr_type     = GPIO_INTR_DISABLE,
+    };
+    ESP_ERROR_CHECK(gpio_config(&io_conf));
+    led_off();
+    xTaskCreate(led_task, "led", 2048, NULL, 2, NULL);
+    ESP_LOGI(TAG, "LED task started (GPIO%d, simple)", LED_STATUS_GPIO);
+}
+
+/* ------------------------------------------------------------------ */
+/* DevKitC-1: WS2812 RGB via RMT                                       */
+/* ------------------------------------------------------------------ */
+
+#else  /* !BOARD_SEEED_XIAO */
+
+#define WS2812_RESOLUTION_HZ  10000000UL   /* 10 MHz -> 0.1 us/tick */
 
 typedef struct {
     rmt_encoder_t  base;
@@ -97,10 +160,10 @@ static esp_err_t ws2812_encoder_new(rmt_encoder_handle_t *ret)
     enc->base.reset  = ws2812_encoder_reset;
     enc->state       = 0;
 
-    /* WS2812 bit timings (0.1 µs/tick at 10 MHz) */
+    /* WS2812 bit timings (0.1 us/tick at 10 MHz) */
     rmt_bytes_encoder_config_t bcfg = {
-        .bit0 = { .level0=1, .duration0=3, .level1=0, .duration1=9 },  /* T0H=0.3µs T0L=0.9µs */
-        .bit1 = { .level0=1, .duration0=9, .level1=0, .duration1=3 },  /* T1H=0.9µs T1L=0.3µs */
+        .bit0 = { .level0=1, .duration0=3, .level1=0, .duration1=9 },  /* T0H=0.3us T0L=0.9us */
+        .bit1 = { .level0=1, .duration0=9, .level1=0, .duration1=3 },  /* T1H=0.9us T1L=0.3us */
         .flags.msb_first = 1,
     };
     rc = rmt_new_bytes_encoder(&bcfg, &enc->bytes_encoder);
@@ -110,7 +173,7 @@ static esp_err_t ws2812_encoder_new(rmt_encoder_handle_t *ret)
     rc = rmt_new_copy_encoder(&ccfg, &enc->copy_encoder);
     if (rc != ESP_OK) { ESP_LOGE(TAG, "copy encoder failed: %s", esp_err_to_name(rc)); goto err; }
 
-    /* Reset pulse: 50 µs low = 500 ticks; split across two halves */
+    /* Reset pulse: 50 us low = 500 ticks; split across two halves */
     enc->reset_code = (rmt_symbol_word_t){
         .level0=0, .duration0=250,
         .level1=0, .duration1=250,
@@ -124,13 +187,8 @@ err:
     return rc;
 }
 
-/* ------------------------------------------------------------------ */
-/* LED state task                                                       */
-/* ------------------------------------------------------------------ */
-
-static rmt_channel_handle_t s_chan    = NULL;
-static rmt_encoder_handle_t s_enc    = NULL;
-static atomic_int           s_state  = LED_WIFI_CONNECTING;
+static rmt_channel_handle_t s_chan = NULL;
+static rmt_encoder_handle_t s_enc = NULL;
 
 static const rmt_transmit_config_t s_tx_cfg = { .loop_count = 0 };
 
@@ -177,17 +235,13 @@ static void led_task(void *arg)
     }
 }
 
-/* ------------------------------------------------------------------ */
-/* Public API                                                          */
-/* ------------------------------------------------------------------ */
-
 void led_state_init(void)
 {
     rmt_tx_channel_config_t tx_cfg = {
-        .clk_src          = RMT_CLK_SRC_DEFAULT,
-        .gpio_num         = LED_STATUS_GPIO,
+        .clk_src           = RMT_CLK_SRC_DEFAULT,
+        .gpio_num          = LED_STATUS_GPIO,
         .mem_block_symbols = 64,
-        .resolution_hz    = WS2812_RESOLUTION_HZ,
+        .resolution_hz     = WS2812_RESOLUTION_HZ,
         .trans_queue_depth = 4,
     };
     ESP_ERROR_CHECK(rmt_new_tx_channel(&tx_cfg, &s_chan));
@@ -200,6 +254,12 @@ void led_state_init(void)
     xTaskCreate(led_task, "led", 2048, NULL, 2, NULL);
     ESP_LOGI(TAG, "LED task started (GPIO%d)", LED_STATUS_GPIO);
 }
+
+#endif  /* BOARD_SEEED_XIAO */
+
+/* ------------------------------------------------------------------ */
+/* Public API (shared)                                                 */
+/* ------------------------------------------------------------------ */
 
 void led_state_set(led_state_t state)
 {
