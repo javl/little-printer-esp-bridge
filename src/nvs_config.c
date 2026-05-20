@@ -81,3 +81,81 @@ uint32_t nvs_config_next_print_id(void)
     nvs_close(h);
     return id;
 }
+
+bool nvs_config_has_wifi(void)
+{
+    nvs_handle_t h;
+    if (nvs_open(NS, NVS_READONLY, &h) != ESP_OK) return false;
+    size_t len = 0;
+    bool ok = (nvs_get_str(h, "wifi_ssid", NULL, &len) == ESP_OK && len > 1);
+    nvs_close(h);
+    return ok;
+}
+
+bool nvs_config_load_wifi(char ssid[33], char pass[65],
+                          char server_url[129], char subprotocol[65],
+                          uint8_t *legacy_mode_out)
+{
+    nvs_handle_t h;
+    if (nvs_open(NS, NVS_READONLY, &h) != ESP_OK) return false;
+
+    size_t len;
+
+    len = 33;
+    if (nvs_get_str(h, "wifi_ssid", ssid, &len) != ESP_OK) {
+        nvs_close(h);
+        return false;
+    }
+
+    len = 65;
+    if (nvs_get_str(h, "wifi_pass", pass, &len) != ESP_OK)
+        pass[0] = '\0';
+
+    len = 129;
+    if (nvs_get_str(h, "server_url", server_url, &len) != ESP_OK)
+        server_url[0] = '\0';
+
+    len = 65;
+    if (nvs_get_str(h, "subprotocol", subprotocol, &len) != ESP_OK)
+        subprotocol[0] = '\0';
+
+    if (legacy_mode_out) {
+        uint8_t lm = 0;
+        nvs_get_u8(h, "legacy_mode", &lm);
+        *legacy_mode_out = lm;
+    }
+
+    nvs_close(h);
+    ESP_LOGI(TAG, "Loaded WiFi config from NVS: ssid=%s url=%s", ssid, server_url);
+    return true;
+}
+
+void nvs_config_save_wifi(const char *ssid, const char *pass,
+                          const char *server_url, const char *subprotocol,
+                          uint8_t legacy_mode)
+{
+    nvs_handle_t h;
+    if (nvs_open(NS, NVS_READWRITE, &h) != ESP_OK) return;
+    nvs_set_str(h, "wifi_ssid",   ssid);
+    nvs_set_str(h, "wifi_pass",   pass);
+    nvs_set_str(h, "server_url",  server_url);
+    nvs_set_str(h, "subprotocol", subprotocol);
+    nvs_set_u8(h,  "legacy_mode", legacy_mode);
+    nvs_commit(h);
+    nvs_close(h);
+    ESP_LOGI(TAG, "Saved WiFi config to NVS");
+}
+
+void nvs_config_clear_wifi(void)
+{
+    nvs_handle_t h;
+    if (nvs_open(NS, NVS_READWRITE, &h) != ESP_OK) return;
+    nvs_erase_key(h, "wifi_ssid");
+    nvs_erase_key(h, "wifi_pass");
+    nvs_erase_key(h, "server_url");
+    nvs_erase_key(h, "subprotocol");
+    nvs_erase_key(h, "legacy_mode");
+    nvs_commit(h);
+    nvs_close(h);
+    ESP_LOGI(TAG, "Cleared WiFi config from NVS");
+}

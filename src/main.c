@@ -3,11 +3,13 @@
 #include "nvs_config.h"
 #include "protocol.h"
 #include "led_state.h"
+#include "captive_portal.h"
 #if !DISABLE_WIFI
 #include "wifi.h"
 #include "ws_client.h"
 #endif
 #include "esp_log.h"
+#include "driver/gpio.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/queue.h"
@@ -99,6 +101,32 @@ void app_main(void)
     vTaskDelay(pdMS_TO_TICKS(2000)); // small delay to allow the serial monitor to connect before logs start
     led_state_init();
     nvs_config_init();
+
+    /* Check SETUP_BUTTON_GPIO (XIAO USER button, active-low).
+     * Hold for 3 seconds to clear WiFi config and enter setup mode. */
+    gpio_config_t btn_cfg = {
+        .pin_bit_mask = (1ULL << SETUP_BUTTON_GPIO),
+        .mode         = GPIO_MODE_INPUT,
+        .pull_up_en   = GPIO_PULLUP_ENABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type    = GPIO_INTR_DISABLE,
+    };
+    gpio_config(&btn_cfg);
+
+    bool force_portal = false;
+    if (gpio_get_level(SETUP_BUTTON_GPIO) == 0) {
+        ESP_LOGI(TAG, "Setup button held — confirm hold for 3s to enter setup mode");
+        vTaskDelay(pdMS_TO_TICKS(3000));
+        if (gpio_get_level(SETUP_BUTTON_GPIO) == 0) {
+            ESP_LOGW(TAG, "Clearing WiFi config and entering setup mode");
+            nvs_config_clear_wifi();
+            force_portal = true;
+        }
+    }
+
+    if (force_portal || !nvs_config_has_wifi()) {
+        captive_portal_run(); /* does not return */
+    }
 
 #if !DISABLE_ZIGBEE
     g_join_queue  = xQueueCreate(8, sizeof(PrinterJoinEvent));
