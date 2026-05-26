@@ -17,8 +17,14 @@
 
 #endif
 
+/* WiFi credentials are set via the captive portal and stored in NVS.
+ * These compile-time values are fallbacks only (used when NVS is empty). */
 #define WIFI_SSID        ""
 #define WIFI_PASS        ""
+
+/* GPIO9 is the BOOT button on the Seeed XIAO ESP32-C6 (active-low, internal pull-up).
+ * Press RST, release, then hold BOOT within the 5s window to enter setup mode. */
+#define SETUP_BUTTON_GPIO  9
 
 #define LP_NETWORK_TIMEOUT_MS 2000
 #define LP_RECONNECT_TIMEOUT_MS 1000

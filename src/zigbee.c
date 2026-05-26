@@ -545,7 +545,15 @@ void esp_zb_app_signal_handler(esp_zb_app_signal_t *signal_struct)
 
     case ESP_ZB_BDB_SIGNAL_FORMATION:
         if (err == ESP_OK) {
-            ESP_LOGI(TAG, "Network formed, starting steering");
+            uint8_t ch = esp_zb_get_current_channel();
+            uint16_t pan_id = esp_zb_get_pan_id();
+            esp_zb_ext_pan_id_t epan = {0};
+            esp_zb_get_extended_pan_id(epan);
+            char epan_hex[17];
+            for (int i = 0; i < 8; i++) snprintf(epan_hex + i * 2, 3, "%02x", epan[i]);
+            ESP_LOGI(TAG, "Network formed: PAN=0x%04x EPAN=%s channel=%u", pan_id, epan_hex, ch);
+            memcpy(s_extended_pan_id, epan_hex, 16);
+            s_extended_pan_id[16] = '\0';
             esp_zb_bdb_start_top_level_commissioning(ESP_ZB_BDB_MODE_NETWORK_STEERING);
         } else {
             ESP_LOGE(TAG, "Formation failed: %s", esp_err_to_name(err));
@@ -766,9 +774,6 @@ void zigbee_init(void)
         .nwk_cfg.zczr_cfg.max_children = 10,
     };
     esp_zb_init(&zb_cfg);
-#if !DISABLE_WIFI
-    esp_coex_wifi_i154_enable();
-#endif
     zigbee_apply_reference_bridge_settings();
 
     esp_zb_ext_pan_id_t ext_pan_id = {0};

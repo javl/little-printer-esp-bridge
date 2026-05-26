@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Little Printer Setup</title>
+  <style>
+    :root {
+      --paper: #ffffff;
+      --ink:   #1a1a1a;
+      --mid:   #555555;
+      --rule:  #dddddd;
+      --bg:    #f0f0f0;
+      --blue:  #76b1d3;
+    }
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: 'Courier New', Courier, monospace;
+      background: var(--bg);
+      min-height: 100vh;
+      display: flex;
+      justify-content: center;
+      padding: 2rem 1rem 3rem;
+    }
+    .receipt {
+      background: var(--paper);
+      max-width: 400px;
+      width: 100%;
+      box-shadow: 0 4px 24px rgba(0,0,0,0.12);
+      align-self: flex-start;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 1rem 1.5rem;
+      background: var(--blue);
+      color: #fff;
+    }
+    .logo { display: block; flex-shrink: 0; }
+    h1 {
+      font-size: 1rem;
+      font-weight: bold;
+      letter-spacing: 0.04em;
+      color: #fff;
+    }
+    .tagline {
+      font-size: 0.72rem;
+      color: #ffffff;
+      margin-top: 0.15rem;
+    }
+    .body {
+      padding: 1.5rem;
+      text-align: center;
+    }
+    .check {
+      font-size: 2rem;
+      margin-bottom: 0.75rem;
+    }
+    h2 {
+      font-size: 0.85rem;
+      font-weight: bold;
+      letter-spacing: 0.2em;
+      text-transform: uppercase;
+      color: var(--ink);
+      margin-bottom: 0.5rem;
+    }
+    p {
+      font-size: 0.75rem;
+      color: var(--mid);
+      line-height: 1.6;
+    }
+    .rule {
+      border: none;
+      border-top: 1px dashed var(--rule);
+      margin: 1.25rem 0;
+    }
+  </style>
+</head>
+<body>
+<div class="receipt">
+  <header>
+    <svg class="logo" width="48" height="48" style="border-radius:4px;" xmlns="http://www.w3.org/2000/svg" xml:space="preserve" viewBox="0 0 16.93 16.93"><path fill="#fff" d="M.03-1h16.9v17.93H.03z"/><path fill="none" stroke="#000" stroke-linecap="round" stroke-linejoin="round" stroke-width=".15" d="M17.3-2.22s-1.5 3 .11 6.65"/><path stroke="#000" stroke-linecap="round" stroke-linejoin="round" stroke-width=".15" d="M6.94 11.74a1.57 1.57 0 0 0 1.57 1.44 1.57 1.57 0 0 0 1.56-1.44z"/><g stroke="#000" stroke-linecap="round" stroke-linejoin="round" stroke-width=".79" transform="translate(-11.97 -21.32)scale(.195)"><path fill="none" d="M12.23 134.43s35.8 4.3 52.35-37.7"/><path fill="none" d="M16.3 134.43s35.8 4.3 52.35-37.7"/><path fill="none" d="M20.38 134.43s35.8 4.3 52.35-37.7"/><path fill="none" d="M24.45 134.43s35.8 4.3 52.35-37.7"/><path fill="none" d="M28.53 134.43s35.8 4.3 52.35-37.7"/><path fill="none" d="M32.6 134.43s35.8 4.3 52.35-37.7"/><path fill="none" d="M36.68 134.43s35.8 4.3 52.35-37.7"/><path fill="none" d="M40.75 134.43s35.8 4.3 52.35-37.7"/><path fill="none" d="M44.83 134.43s35.8 4.3 52.34-37.7"/><path fill="none" d="M48.9 134.43s35.8 4.3 52.35-37.7"/><path fill="none" d="M52.98 134.43s35.8 4.3 52.34-37.7"/><path fill="none" d="M57.05 134.43s35.8 4.3 52.35-37.7"/><path fill="none" d="M61.13 134.43s35.8 4.3 52.34-37.7"/><path fill="none" d="M65.2 134.43s35.8 4.3 52.35-37.7"/><path fill="none" d="M69.27 134.43s35.8 4.3 52.35-37.7"/><path fill="none" d="M73.35 134.43s35.8 4.3 52.35-37.7"/><path fill="none" d="M77.42 134.43s35.8 4.3 52.35-37.7"/><path fill="none" d="M81.5 134.43s35.8 4.3 52.35-37.7"/><path fill="none" d="M85.57 134.43s35.8 4.3 52.35-37.7"/><path fill="none" d="M89.65 134.43s35.8 4.3 52.34-37.7m-17.33 36.43s16.56-10.64 21.41-36.43"/><path fill="none" d="M145.22 133.84s-5.22-15.87.85-37.11"/><circle cx="87.66" cy="148.5" r="1.53"/><circle cx="122.34" cy="148.5" r="1.53"/></g></svg>
+    <div>
+      <h1>Little Printer</h1>
+      <p class="tagline">Bridge Setup</p>
+    </div>
+  </header>
+
+  <div class="body">
+    <div class="check">&#10003;</div>
+    <h2>Saved!</h2>
+    <hr class="rule">
+    <p>The device will now restart<br>and connect to your WiFi&hellip;</p>
+  </div>
+</div>
+</body>
+</html>

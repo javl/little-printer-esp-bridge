@@ -7,6 +7,7 @@ idf_component_register(
         "protocol.c"
         "nvs_config.c"
         "led_state.c"
+        "captive_portal.c"
     INCLUDE_DIRS "."
     REQUIRES
         nvs_flash
@@ -19,4 +20,11 @@ idf_component_register(
         esp_coex
         esp_websocket_client
         esp_driver_rmt
+        esp_http_server
+        esp_driver_gpio
+        app_update
+    EMBED_TXTFILES
+        "assets/form.html"
+        "assets/success.html"
+        "assets/update.html"
 )

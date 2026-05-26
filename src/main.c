@@ -3,11 +3,14 @@
 #include "nvs_config.h"
 #include "protocol.h"
 #include "led_state.h"
+#include "captive_portal.h"
 #if !DISABLE_WIFI
 #include "wifi.h"
 #include "ws_client.h"
 #endif
 #include "esp_log.h"
+#include "esp_system.h"
+#include "driver/gpio.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/queue.h"
@@ -43,6 +46,28 @@ static void on_printer_event_debug(const uint8_t eui64_le[8], uint16_t event_cod
     ESP_LOG_BUFFER_HEX(TAG, payload, payload_len);
 }
 #endif /* !DISABLE_ZIGBEE && DISABLE_WIFI */
+
+/* ----- setup button task ----- */
+
+static void setup_button_task(void *arg)
+{
+    int held_ticks = 0;
+    for (;;) {
+        if (gpio_get_level(SETUP_BUTTON_GPIO) == 0) {
+            held_ticks++;
+            if (held_ticks >= 10) {
+                ESP_LOGW(TAG, "BOOT button held — clearing WiFi config and rebooting");
+                led_state_set(LED_ERROR);
+                vTaskDelay(pdMS_TO_TICKS(2500));
+                nvs_config_clear_wifi();
+                esp_restart();
+            }
+        } else {
+            held_ticks = 0;
+        }
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+}
 
 #if !DISABLE_WIFI
 /* ----- print task ----- */
@@ -96,9 +121,24 @@ static void print_task(void *arg)
 
 void app_main(void)
 {
-    vTaskDelay(pdMS_TO_TICKS(2000)); // small delay to allow the serial monitor to connect before logs start
+    vTaskDelay(pdMS_TO_TICKS(2000)); // delay to allow the serial monitor to reconnect after reset before logs start
     led_state_init();
     nvs_config_init();
+
+    gpio_config_t btn_cfg = {
+        .pin_bit_mask = (1ULL << SETUP_BUTTON_GPIO),
+        .mode         = GPIO_MODE_INPUT,
+        .pull_up_en   = GPIO_PULLUP_ENABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type    = GPIO_INTR_DISABLE,
+    };
+    gpio_config(&btn_cfg);
+
+    xTaskCreate(setup_button_task, "setup_btn", 2048, NULL, 2, NULL);
+
+    if (!nvs_config_has_wifi()) {
+        captive_portal_run(); /* does not return */
+    }
 
 #if !DISABLE_ZIGBEE
     g_join_queue  = xQueueCreate(8, sizeof(PrinterJoinEvent));
