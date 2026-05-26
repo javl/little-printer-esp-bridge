@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Little Printer Firmware Update</title>
+  <style>
+    :root {
+      --paper: #ffffff;
+      --ink:   #1a1a1a;
+      --mid:   #555555;
+      --rule:  #dddddd;
+      --bg:    #f0f0f0;
+      --blue:  #76b1d3;
+      --red:   #d35757;
+      --green: #57a85a;
+    }
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: 'Courier New', Courier, monospace;
+      background: var(--bg);
+      min-height: 100vh;
+      display: flex;
+      justify-content: center;
+      padding: 2rem 1rem 3rem;
+    }
+    .receipt {
+      background: var(--paper);
+      max-width: 400px;
+      width: 100%;
+      box-shadow: 0 4px 24px rgba(0,0,0,0.12);
+      align-self: flex-start;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 1rem 1.5rem;
+      background: var(--blue);
+      color: #fff;
+    }
+    .logo { display: block; flex-shrink: 0; }
+    h1 {
+      font-size: 1rem;
+      font-weight: bold;
+      letter-spacing: 0.04em;
+      color: #fff;
+    }
+    .tagline {
+      font-size: 0.72rem;
+      color: #ffffff;
+      margin-top: 0.15rem;
+    }
+    .body { padding: 0 1.5rem 1.5rem; }
+    .section { padding: 1rem 0 0; }
+    .section + .section { border-top: 1px dashed var(--rule); }
+    .section-title {
+      font-size: 0.6rem;
+      letter-spacing: 0.28em;
+      text-transform: uppercase;
+      color: var(--mid);
+      margin-bottom: 0.75rem;
+    }
+    .hint {
+      font-size: 0.62rem;
+      color: var(--mid);
+      margin-top: 0.35rem;
+      line-height: 1.5;
+    }
+    .file-label {
+      display: block;
+      font-size: 0.6rem;
+      letter-spacing: 0.18em;
+      text-transform: uppercase;
+      color: var(--mid);
+      margin-bottom: 0.3rem;
+    }
+    input[type=file] {
+      display: block;
+      width: 100%;
+      font-family: inherit;
+      font-size: 0.8rem;
+      color: var(--ink);
+      padding: 0.25rem 0;
+      border-bottom: 1px solid var(--ink);
+      background: transparent;
+      outline: none;
+      cursor: pointer;
+    }
+    .progress-wrap {
+      margin-top: 1rem;
+      display: none;
+    }
+    .progress-bar-bg {
+      width: 100%;
+      height: 6px;
+      background: var(--rule);
+    }
+    .progress-bar-fill {
+      height: 6px;
+      width: 0%;
+      background: var(--blue);
+      transition: width 0.1s;
+    }
+    .progress-label {
+      font-size: 0.62rem;
+      color: var(--mid);
+      margin-top: 0.35rem;
+    }
+    .status {
+      margin-top: 0.75rem;
+      font-size: 0.78rem;
+      display: none;
+    }
+    .status.ok  { color: var(--green); }
+    .status.err { color: var(--red); }
+    .actions {
+      padding: 1.25rem 0 0.25rem;
+      border-top: 1px dashed var(--rule);
+      margin-top: 0.5rem;
+    }
+    button {
+      display: block;
+      width: 100%;
+      padding: 0.75rem 1rem;
+      background: var(--blue);
+      color: #fff;
+      border: none;
+      font-family: inherit;
+      font-size: 0.85rem;
+      letter-spacing: 0.08em;
+      cursor: pointer;
+    }
+    button:disabled { opacity: 0.5; cursor: default; }
+    button:not(:disabled):active { background: #5a9abf; }
+    .back {
+      display: block;
+      text-align: center;
+      margin-top: 1rem;
+      font-size: 0.65rem;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      color: var(--mid);
+      text-decoration: none;
+    }
+    .back:hover { color: var(--ink); }
+  </style>
+</head>
+<body>
+<div class="receipt">
+  <header>
+    <svg class="logo" width="48" height="48" style="border-radius:4px;" xmlns="http://www.w3.org/2000/svg" xml:space="preserve" viewBox="0 0 16.93 16.93"><path fill="#fff" d="M.03-1h16.9v17.93H.03z"/><path fill="none" stroke="#000" stroke-linecap="round" stroke-linejoin="round" stroke-width=".15" d="M17.3-2.22s-1.5 3 .11 6.65"/><path stroke="#000" stroke-linecap="round" stroke-linejoin="round" stroke-width=".15" d="M6.94 11.74a1.57 1.57 0 0 0 1.57 1.44 1.57 1.57 0 0 0 1.56-1.44z"/><g stroke="#000" stroke-linecap="round" stroke-linejoin="round" stroke-width=".79" transform="translate(-11.97 -21.32)scale(.195)"><path fill="none" d="M12.23 134.43s35.8 4.3 52.35-37.7"/><path fill="none" d="M16.3 134.43s35.8 4.3 52.35-37.7"/><path fill="none" d="M20.38 134.43s35.8 4.3 52.35-37.7"/><path fill="none" d="M24.45 134.43s35.8 4.3 52.35-37.7"/><path fill="none" d="M28.53 134.43s35.8 4.3 52.35-37.7"/><path fill="none" d="M32.6 134.43s35.8 4.3 52.35-37.7"/><path fill="none" d="M36.68 134.43s35.8 4.3 52.35-37.7"/><path fill="none" d="M40.75 134.43s35.8 4.3 52.35-37.7"/><path fill="none" d="M44.83 134.43s35.8 4.3 52.34-37.7"/><path fill="none" d="M48.9 134.43s35.8 4.3 52.35-37.7"/><path fill="none" d="M52.98 134.43s35.8 4.3 52.34-37.7"/><path fill="none" d="M57.05 134.43s35.8 4.3 52.35-37.7"/><path fill="none" d="M61.13 134.43s35.8 4.3 52.34-37.7"/><path fill="none" d="M65.2 134.43s35.8 4.3 52.35-37.7"/><path fill="none" d="M69.27 134.43s35.8 4.3 52.35-37.7"/><path fill="none" d="M73.35 134.43s35.8 4.3 52.35-37.7"/><path fill="none" d="M77.42 134.43s35.8 4.3 52.35-37.7"/><path fill="none" d="M81.5 134.43s35.8 4.3 52.35-37.7"/><path fill="none" d="M85.57 134.43s35.8 4.3 52.35-37.7"/><path fill="none" d="M89.65 134.43s35.8 4.3 52.34-37.7m-17.33 36.43s16.56-10.64 21.41-36.43"/><path fill="none" d="M145.22 133.84s-5.22-15.87.85-37.11"/><circle cx="87.66" cy="148.5" r="1.53"/><circle cx="122.34" cy="148.5" r="1.53"/></g></svg>
+    <div>
+      <h1>Little Printer</h1>
+      <p class="tagline">Firmware Update</p>
+    </div>
+  </header>
+
+  <div class="body">
+    <div class="section">
+      <p class="section-title">Select Firmware</p>
+      <label class="file-label" for="fw">Firmware file (.bin)</label>
+      <input type="file" id="fw" accept=".bin">
+      <p class="hint">Upload the firmware.bin file built from the little-printer-esp-bridge source.</p>
+
+      <div class="progress-wrap" id="prog-wrap">
+        <div class="progress-bar-bg"><div class="progress-bar-fill" id="prog-fill"></div></div>
+        <p class="progress-label" id="prog-label">0%</p>
+      </div>
+      <p class="status" id="status"></p>
+    </div>
+
+    <div class="actions">
+      <button id="upload-btn" disabled>Upload &amp; Reboot</button>
+    </div>
+
+    <a class="back" href="/">&#8592; Back to WiFi setup</a>
+  </div>
+</div>
+
+<script>
+  var input = document.getElementById('fw');
+  var btn   = document.getElementById('upload-btn');
+  var wrap  = document.getElementById('prog-wrap');
+  var fill  = document.getElementById('prog-fill');
+  var label = document.getElementById('prog-label');
+  var stat  = document.getElementById('status');
+
+  input.addEventListener('change', function() {
+    btn.disabled = !this.files.length;
+  });
+
+  btn.addEventListener('click', function() {
+    var file = input.files[0];
+    if (!file) return;
+
+    btn.disabled = true;
+    input.disabled = true;
+    wrap.style.display = 'block';
+    stat.style.display = 'none';
+
+    var xhr = new XMLHttpRequest();
+
+    xhr.upload.addEventListener('progress', function(e) {
+      if (e.lengthComputable) {
+        var pct = Math.round(e.loaded / e.total * 100);
+        fill.style.width = pct + '%';
+        label.textContent = pct + '%';
+      }
+    });
+
+    xhr.addEventListener('load', function() {
+      fill.style.width = '100%';
+      label.textContent = '100%';
+      stat.style.display = 'block';
+      if (xhr.status === 200) {
+        stat.className = 'status ok';
+        stat.textContent = 'Update complete. Device is rebooting...';
+      } else {
+        stat.className = 'status err';
+        stat.textContent = 'Error ' + xhr.status + ': ' + xhr.responseText;
+        btn.disabled = false;
+        input.disabled = false;
+      }
+    });
+
+    xhr.addEventListener('error', function() {
+      stat.style.display = 'block';
+      stat.className = 'status err';
+      stat.textContent = 'Upload failed. Check connection and retry.';
+      btn.disabled = false;
+      input.disabled = false;
+    });
+
+    xhr.open('POST', '/update');
+    xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+    xhr.send(file);
+  });
+</script>
+</body>
+</html>

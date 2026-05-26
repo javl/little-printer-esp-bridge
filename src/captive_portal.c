@@ -8,6 +8,7 @@
 #include "esp_log.h"
 #include "esp_http_server.h"
 #include "esp_system.h"
+#include "esp_ota_ops.h"
 #include "lwip/sockets.h"
 #include "lwip/netdb.h"
 #include "freertos/FreeRTOS.h"
@@ -148,6 +149,7 @@ static bool get_form_field(const char *body, const char *key,
 /* Embedded at compile time from src/assets/ via EMBED_TXTFILES. */
 extern const char _binary_form_html_start[];
 extern const char _binary_success_html_start[];
+extern const char _binary_update_html_start[];
 
 /* ----- HTTP handlers ----- */
 
@@ -205,6 +207,85 @@ static esp_err_t portal_post_handler(httpd_req_t *req)
     return ESP_OK;
 }
 
+/* ----- OTA handlers ----- */
+
+static esp_err_t ota_get_handler(httpd_req_t *req)
+{
+    httpd_resp_set_type(req, "text/html");
+    return httpd_resp_send(req, _binary_update_html_start, HTTPD_RESP_USE_STRLEN);
+}
+
+#define OTA_BUF_SIZE 4096
+
+static esp_err_t ota_post_handler(httpd_req_t *req)
+{
+    const esp_partition_t *update_partition = esp_ota_get_next_update_partition(NULL);
+    if (!update_partition) {
+        ESP_LOGE(TAG, "No OTA partition found");
+        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR,
+                                   "No OTA partition");
+    }
+
+    esp_ota_handle_t update_handle = 0;
+    esp_err_t err = esp_ota_begin(update_partition, OTA_SIZE_UNKNOWN, &update_handle);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "esp_ota_begin failed: %s", esp_err_to_name(err));
+        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR,
+                                   "OTA begin failed");
+    }
+
+    char *buf = malloc(OTA_BUF_SIZE);
+    if (!buf) {
+        esp_ota_abort(update_handle);
+        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR,
+                                   "Out of memory");
+    }
+
+    int remaining = req->content_len;
+    ESP_LOGI(TAG, "OTA: receiving %d bytes", remaining);
+
+    while (remaining > 0) {
+        int recv_len = httpd_req_recv(req, buf,
+                                      remaining < OTA_BUF_SIZE ? remaining : OTA_BUF_SIZE);
+        if (recv_len <= 0) {
+            free(buf);
+            esp_ota_abort(update_handle);
+            ESP_LOGE(TAG, "OTA receive failed");
+            return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR,
+                                       "Receive failed");
+        }
+        err = esp_ota_write(update_handle, buf, recv_len);
+        if (err != ESP_OK) {
+            free(buf);
+            esp_ota_abort(update_handle);
+            ESP_LOGE(TAG, "esp_ota_write failed: %s", esp_err_to_name(err));
+            return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR,
+                                       "OTA write failed");
+        }
+        remaining -= recv_len;
+    }
+    free(buf);
+
+    err = esp_ota_end(update_handle);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "esp_ota_end failed: %s", esp_err_to_name(err));
+        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR,
+                                   "OTA validation failed");
+    }
+
+    err = esp_ota_set_boot_partition(update_partition);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "esp_ota_set_boot_partition failed: %s", esp_err_to_name(err));
+        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR,
+                                   "Set boot partition failed");
+    }
+
+    ESP_LOGI(TAG, "OTA complete, rebooting");
+    httpd_resp_sendstr(req, "OK");
+    xEventGroupSetBits(s_portal_events, PORTAL_FORM_DONE_BIT);
+    return ESP_OK;
+}
+
 /* Redirect all unknown URIs to the setup page — catches captive portal probes. */
 static esp_err_t portal_404_handler(httpd_req_t *req, httpd_err_code_t err)
 {
@@ -218,7 +299,9 @@ static esp_err_t portal_404_handler(httpd_req_t *req, httpd_err_code_t err)
 static void portal_start_httpd(void)
 {
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
-    cfg.lru_purge_enable = true;
+    cfg.lru_purge_enable  = true;
+    cfg.stack_size        = 8192;
+    cfg.recv_wait_timeout = 30;
 
     httpd_handle_t server = NULL;
     if (httpd_start(&server, &cfg) != ESP_OK) {
@@ -236,8 +319,20 @@ static void portal_start_httpd(void)
         .method  = HTTP_POST,
         .handler = portal_post_handler,
     };
+    static const httpd_uri_t get_update = {
+        .uri     = "/update",
+        .method  = HTTP_GET,
+        .handler = ota_get_handler,
+    };
+    static const httpd_uri_t post_update = {
+        .uri     = "/update",
+        .method  = HTTP_POST,
+        .handler = ota_post_handler,
+    };
     httpd_register_uri_handler(server, &get_root);
     httpd_register_uri_handler(server, &post_save);
+    httpd_register_uri_handler(server, &get_update);
+    httpd_register_uri_handler(server, &post_update);
     httpd_register_err_handler(server, HTTPD_404_NOT_FOUND, portal_404_handler);
 }
 
