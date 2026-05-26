@@ -22,8 +22,8 @@
 #define WIFI_SSID        ""
 #define WIFI_PASS        ""
 
-/* GPIO9 is the USER button on the Seeed Studio XIAO ESP32C6 (active-low).
- * Hold for 3 seconds at boot to clear WiFi config and enter setup mode. */
+/* GPIO9 is the BOOT button on the Seeed XIAO ESP32-C6 (active-low, internal pull-up).
+ * Press RST, release, then hold BOOT within the 5s window to enter setup mode. */
 #define SETUP_BUTTON_GPIO  9
 
 #define LP_NETWORK_TIMEOUT_MS 2000

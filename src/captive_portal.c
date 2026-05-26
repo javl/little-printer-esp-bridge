@@ -145,61 +145,16 @@ static bool get_form_field(const char *body, const char *key,
 
 /* ----- HTML ----- */
 
-static const char s_form_html[] =
-    "<!DOCTYPE html><html><head>"
-    "<meta charset='utf-8'>"
-    "<meta name='viewport' content='width=device-width,initial-scale=1'>"
-    "<title>LittlePrinter Setup</title>"
-    "<style>"
-    "body{font-family:sans-serif;max-width:480px;margin:2em auto;padding:0 1em}"
-    "h2{margin-bottom:.25em}"
-    "label{display:block;margin-top:1em;font-weight:bold}"
-    "input[type=text],input[type=password]{"
-      "width:100%;box-sizing:border-box;padding:.4em;font-size:1em}"
-    "input[type=submit]{"
-      "margin-top:1.5em;width:100%;padding:.6em;background:#333;"
-      "color:#fff;border:none;cursor:pointer;font-size:1em}"
-    ".hint{font-size:.85em;color:#555;margin-top:.4em}"
-    "</style>"
-    "</head><body>"
-    "<h2>LittlePrinter Bridge Setup</h2>"
-    "<form method='POST' action='/save'>"
-
-    "<label>WiFi Network (SSID)</label>"
-    "<input type='text' name='ssid' required maxlength='32'>"
-
-    "<label>WiFi Password</label>"
-    "<input type='text' name='pass' maxlength='64'>"
-
-    "<label>Server URL</label>"
-    "<input type='text' id='url' name='url' maxlength='128'"
-      " value='wss://littleprinter.jaspervanloenen.com/api/v1/connection'>"
-
-    "<label>Subprotocol</label>"
-    "<input type='text' id='sub' name='sub' maxlength='64'"
-      " value='little-printer-v1'>"
-
-    "<label style='margin-top:1.2em;font-weight:normal'>"
-    "<input type='checkbox' id='leg' onchange=\""
-      "var l=this.checked;"
-      "document.getElementById('url').value=l"
-        "?'wss://littleprinter.nordprojects.co/api/v1/connection'"
-        ":'wss://littleprinter.jaspervanloenen.com/api/v1/connection';"
-      "document.getElementById('sub').value=l"
-        "?'bergcloud-bridge-v1':'little-printer-v1';"
-    "\"> Use legacy Berg Cloud / Nord Projects mode"
-    "</label>"
-    "<p class='hint'>Enable this to connect to the original Berg Cloud server.</p>"
-
-    "<input type='submit' value='Save and Restart'>"
-    "</form></body></html>";
+/* Embedded at compile time from src/assets/ via EMBED_TXTFILES. */
+extern const char _binary_form_html_start[];
+extern const char _binary_success_html_start[];
 
 /* ----- HTTP handlers ----- */
 
 static esp_err_t portal_get_handler(httpd_req_t *req)
 {
     httpd_resp_set_type(req, "text/html");
-    return httpd_resp_send(req, s_form_html, HTTPD_RESP_USE_STRLEN);
+    return httpd_resp_send(req, _binary_form_html_start, HTTPD_RESP_USE_STRLEN);
 }
 
 static esp_err_t portal_post_handler(httpd_req_t *req)
@@ -242,13 +197,8 @@ static esp_err_t portal_post_handler(httpd_req_t *req)
 
     nvs_config_save_wifi(ssid, pass, url, subproto, legacy_mode);
 
-    static const char *success =
-        "<html><body>"
-        "<h2>Saved!</h2>"
-        "<p>Settings saved. The device is restarting&hellip;</p>"
-        "</body></html>";
     httpd_resp_set_type(req, "text/html");
-    httpd_resp_sendstr(req, success);
+    httpd_resp_sendstr(req, _binary_success_html_start);
 
     /* Signal the main loop to restart after the response flushes. */
     xEventGroupSetBits(s_portal_events, PORTAL_FORM_DONE_BIT);

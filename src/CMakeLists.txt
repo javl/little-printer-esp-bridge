@@ -22,4 +22,7 @@ idf_component_register(
         esp_driver_rmt
         esp_http_server
         esp_driver_gpio
+    EMBED_TXTFILES
+        "assets/form.html"
+        "assets/success.html"
 )
