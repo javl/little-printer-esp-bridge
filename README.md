@@ -6,6 +6,14 @@ See [CLAUDE.md](CLAUDE.md) for full architecture and build instructions.
 
 ## Quick start
 
+Clone with submodules:
+
+```bash
+git clone --recursive <repo-url>
+# or if already cloned without --recursive:
+git submodule update --init
+```
+
 Edit `src/config.h` with your WiFi credentials and server URL, then:
 
 ```bash
