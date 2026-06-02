@@ -62,3 +62,19 @@ Use `firmware.bin` for OTA uploads, not `firmware.elf` or any flash image.
 3. Open `http://192.168.4.1/update`
 4. Select the `firmware.bin` file and click **Upload & Reboot**
 5. The device reboots into the new firmware automatically
+
+## esp-web-tools (merged firmware)
+
+For use with [esp-web-tools](https://esphome.github.io/esp-web-tools/), build the merged target:
+
+```bash
+pio run -e seeed_xiao_esp32c6_merged
+```
+
+The merged binary is written to:
+
+```
+.pio/build/seeed_xiao_esp32c6_merged/merged-firmware.bin
+```
+
+Use this file in your esp-web-tools manifest at offset `0`.

@@ -1,0 +1,14 @@
+{
+  "name": "Little Printer ESP Bridge",
+  "version": "2026.05.30",
+  "funding_url": "https://github.com/sponsors/javl",
+  "new_install_prompt_erase": false,
+  "builds": [
+    {
+      "chipFamily": "ESP32-C6",
+      "parts": [
+        { "path": "esp32-c6.bin", "offset": 0 }
+      ]
+    }
+  ]
+}
