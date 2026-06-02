@@ -1,7 +1,5 @@
 #pragma once
 
-#define FIRMWARE_VERSION 1.0
-
 /* Set to 1 to use the original Berg Cloud / Sirius protocol
  * ("bergcloud-bridge-v1") instead of the custom "little-printer-v1" protocol. */
 #define LP_LEGACY_MODE 0

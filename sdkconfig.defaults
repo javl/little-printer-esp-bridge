@@ -1,3 +1,7 @@
+# Custom OTA partition table (app at 0x20000, otadata at 0x10000)
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+
 # Zigbee: coordinator/router mode, native 802.15.4 radio
 CONFIG_ZB_ENABLED=y
 CONFIG_ZB_ZCZR=y
