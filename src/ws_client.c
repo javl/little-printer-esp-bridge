@@ -145,6 +145,7 @@ static void send_join_request(const uint8_t eui64_le[8])
         cJSON_AddStringToObject(msg, "type",           "printer_join_request");
         cJSON_AddStringToObject(msg, "bridge_address", s_bridge_addr);
         cJSON_AddStringToObject(msg, "device_address", be);
+        cJSON_AddStringToObject(msg, "printer_type",   "littleprinter");
         ESP_LOGI(TAG, "→ printer_join_request for %s", be);
     }
     ws_send_json(msg);
@@ -166,6 +167,7 @@ static void send_printer_connected(const uint8_t eui64_le[8])
         cJSON_AddStringToObject(msg, "type",           "printer_connected");
         cJSON_AddStringToObject(msg, "bridge_address", s_bridge_addr);
         cJSON_AddStringToObject(msg, "device_address", be);
+        cJSON_AddStringToObject(msg, "printer_type",   "littleprinter");
         ESP_LOGI(TAG, "→ printer_connected for %s", be);
     }
     ws_send_json(msg);
