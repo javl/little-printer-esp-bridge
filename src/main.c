@@ -166,16 +166,19 @@ void app_main(void)
 #endif
 #endif
 
-#if !DISABLE_WIFI
-    wifi_init_sta();
-    wifi_wait_connected();
-#endif
-
 #if !DISABLE_ZIGBEE
-    /* Zigbee task: highest priority — stack needs timely iteration */
+    /* Start Zigbee task before WiFi so network formation completes first.
+     * Formation does a channel scan; WiFi radio contention prevents it. */
     xTaskCreate(zigbee_task, "zigbee", 8192, NULL, 5, NULL);
 #endif
+
 #if !DISABLE_WIFI
+    /* Wait for Zigbee coordinator to be ready before bringing up WiFi. */
+#if !DISABLE_ZIGBEE
+    zigbee_wait_network_ready();
+#endif
+    wifi_init_sta();
+    wifi_wait_connected();
     /* WebSocket task */
     xTaskCreate(ws_client_task, "ws_client", 8192, NULL, 4, NULL);
     /* Print delivery task */

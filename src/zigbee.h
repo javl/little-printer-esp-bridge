@@ -34,6 +34,9 @@ void zigbee_init(void);
 /* FreeRTOS task body — pass to xTaskCreate. */
 void zigbee_task(void *arg);
 
+/* Block until Zigbee coordinator is up (network formed or restored from NVS). */
+void zigbee_wait_network_ready(void);
+
 /* Install a per-device link key. eui64_le is 8 bytes, little-endian. */
 void zigbee_install_link_key(const uint8_t eui64_le[8], const uint8_t key[16]);
 

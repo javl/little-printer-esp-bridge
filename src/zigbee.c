@@ -16,6 +16,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/event_groups.h"
+#include "freertos/semphr.h"
 #include <string.h>
 #include <strings.h>
 #include <stdio.h>
@@ -27,6 +28,7 @@ QueueHandle_t      g_join_queue       = NULL;
 printer_event_cb_t g_printer_event_cb = NULL;
 
 static EventGroupHandle_t s_zcl_events;
+static SemaphoreHandle_t  s_network_ready_sem = NULL;
 #define ZCL_ACK_BIT BIT0
 
 static uint8_t s_zcl_return_code = 0;
@@ -611,6 +613,7 @@ void esp_zb_app_signal_handler(esp_zb_app_signal_t *signal_struct)
                      s_extended_pan_id[0] ? s_extended_pan_id : "<unavailable>",
                      ZIGBEE_PRIMARY_CHANNEL, ZIGBEE_PERMIT_JOIN_DURATION);
             s_stack_ready = true;
+            if (s_network_ready_sem) xSemaphoreGive(s_network_ready_sem);
             led_state_set(LED_ZIGBEE_UP);
             esp_coex_ieee802154_txrx_pti_set(IEEE802154_HIGH);
             for (int i = 0; i < MAX_PENDING_KEYS; i++) {
@@ -760,7 +763,8 @@ void zigbee_init(void)
 {
     uint32_t channel_mask = zigbee_channel_mask(ZIGBEE_PRIMARY_CHANNEL);
 
-    s_zcl_events = xEventGroupCreate();
+    s_zcl_events      = xEventGroupCreate();
+    s_network_ready_sem = xSemaphoreCreateBinary();
 
     esp_zb_platform_config_t platform_cfg = {
         .radio_config = { .radio_mode = ZB_RADIO_MODE_NATIVE },
@@ -847,6 +851,12 @@ void zigbee_task(void *arg)
     ESP_ERROR_CHECK(esp_zb_start(false));
     esp_zb_stack_main_loop();
     vTaskDelete(NULL);
+}
+
+void zigbee_wait_network_ready(void)
+{
+    xSemaphoreTake(s_network_ready_sem, portMAX_DELAY);
+    xSemaphoreGive(s_network_ready_sem);
 }
 
 bool zigbee_get_extended_pan_id(char out[17])
