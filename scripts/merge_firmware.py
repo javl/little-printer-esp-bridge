@@ -71,7 +71,7 @@ def merge_firmware(source, target, env):
             {
                 "chipFamily": "ESP32-C6",
                 "parts": [
-                    {"path": "merged-firmware.bin", "offset": 0}
+                    {"path": "https://jaspervanloenen.com/lp_esp32-c6_firmware/download.php?file=merged-firmware.bin", "offset": 0}
                 ]
             }
         ]
