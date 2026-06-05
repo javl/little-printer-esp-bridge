@@ -79,26 +79,26 @@ static void print_task(void *arg)
         if (xQueueReceive(g_print_queue, &job, portMAX_DELAY) != pdTRUE) continue;
 
         /* Split payload into 512-byte blocks */
-        const uint8_t *block_offsets[64];
-        size_t         block_sizes[64];
+        int max_blocks = (int)((job.payload_len + MAX_BLOCK_SIZE - 1) / MAX_BLOCK_SIZE);
+        if (max_blocks < 1) max_blocks = 1;
+        const uint8_t **block_offsets = malloc(max_blocks * sizeof(uint8_t *));
+        size_t         *block_sizes   = malloc(max_blocks * sizeof(size_t));
+        if (!block_offsets || !block_sizes) {
+            ESP_LOGE(TAG, "OOM for block arrays");
+            free(block_offsets);
+            free(block_sizes);
+            free(job.payload);
+            ws_client_send_print_ack(job.command_id, job.eui64_le, false);
+            continue;
+        }
         int n_blocks = split_into_blocks(job.payload, job.payload_len,
-                                         block_offsets, block_sizes, 64);
+                                         block_offsets, block_sizes, max_blocks);
 
         ESP_LOGI(TAG, "Sending %d block(s) to printer (cmd=%s)", n_blocks, job.command_id);
 
 #if !DISABLE_ZIGBEE
-#if LP_LEGACY_MODE
-        /* The original Berg Cloud bridge always waits for CMD_RESPONSE per block — there is no
-         * "skip ACK" concept in the original firmware. In the Sirius binary payload, bytes [2:4]
-         * are the LP command ID (uint16 LE), so SetDeliveryAndPrint (0x0001) gives payload[2]=0x01,
-         * which would falsely match the personality-skip check below and disable ACKs for every
-         * normal print. Always wait in legacy mode to match the original bridge behaviour. */
+        /* The original Berg Cloud bridge always waits for CMD_RESPONSE per block. */
         bool wait_for_ack = true;
-#else
-        /* LP command byte at payload[2]: 0x01=personality/face (no ZCL ACK), 0x11=regular print */
-        uint8_t lp_cmd = (job.payload_len > 2) ? job.payload[2] : 0x11;
-        bool wait_for_ack = (lp_cmd != 0x01);
-#endif
         bool ok = zigbee_send_print_job(job.eui64_le, block_offsets, block_sizes, n_blocks, wait_for_ack);
 #else
         bool ok = true; /* Zigbee disabled: fake success */
@@ -112,6 +112,8 @@ static void print_task(void *arg)
         }
 
         ws_client_send_print_ack(job.command_id, job.eui64_le, ok);
+        free(block_offsets);
+        free(block_sizes);
         free(job.payload);
     }
 }

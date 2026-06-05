@@ -27,12 +27,20 @@ static const char *TAG = "zigbee";
 QueueHandle_t      g_join_queue       = NULL;
 printer_event_cb_t g_printer_event_cb = NULL;
 
-static EventGroupHandle_t s_zcl_events;
+/* Two-phase per-block synchronization, mirroring the original Berg bridge
+ * (api.pyc.py _blockingWrite): APS_SENT_BIT = MAC delivery confirm of all
+ * fragments (original _pending_sent); ZCL_RESP_BIT = printer CMD_RESPONSE
+ * (original _pending_response). The print loop waits SENT then RESP per block. */
+static EventGroupHandle_t s_zcl_events        = NULL;
 static SemaphoreHandle_t  s_network_ready_sem = NULL;
-#define ZCL_ACK_BIT BIT0
+#define APS_SENT_BIT BIT0
+#define ZCL_RESP_BIT BIT1
 
-static uint8_t s_zcl_return_code = 0;
-static uint8_t s_zcl_seq         = 0;
+static uint8_t s_zcl_return_code   = 0xFF;  /* rc from last CMD_RESPONSE (payload[10]) */
+static uint8_t s_aps_confirm_status = 0;    /* status from last APS data confirm (0=ok) */
+/* Last ZCL sequence number received from the printer. The original bridge sends each
+ * outgoing block with this value (framework.pyc.py _incomingZclSequenceNumber). */
+static uint8_t s_incoming_zcl_seq = 0;
 
 #define MAX_DEVICES 8
 static struct { uint8_t eui64[8]; uint16_t short_addr; } s_addr_map[MAX_DEVICES];
@@ -279,14 +287,18 @@ static bool aps_data_indication_handler(const ezb_apsde_data_ind_t *ind)
 
     uint8_t cmd_id = asdu[hdr_len - 1];
 
-    /* ZCL Default Response (global cmd 0x0B): used as print-block ACK */
+    /* Track the printer's ZCL sequence number; the original bridge echoes it as the
+     * seq of each outgoing block (_incomingZclSequenceNumber). seq is the byte before cmd_id. */
+    s_incoming_zcl_seq = asdu[hdr_len - 2];
+
+    /* ZCL Default Response (global cmd 0x0B): MAC-layer delivery only, not application ACK.
+     * The printer sends this immediately on receipt; we wait for EVENT_CMD_RESPONSE (0xFFFF)
+     * which the printer sends only after actually processing the block. */
     if (global && cmd_id == 0x0B && asdu_len >= (uint16_t)(hdr_len + 2)) {
         uint8_t rsp_to_cmd  = asdu[hdr_len];
         uint8_t status_code = asdu[hdr_len + 1];
         if (rsp_to_cmd == ZCL_CMD_ID) {
-            s_zcl_return_code = status_code;
-            xEventGroupSetBits(s_zcl_events, ZCL_ACK_BIT);
-            ESP_LOGI(TAG, "← ZCL Default Response (APS-unsecured) status=0x%02x", status_code);
+            ESP_LOGI(TAG, "← ZCL Default Response (APS-unsecured) status=0x%02x (MAC only, waiting for app ACK)", status_code);
         }
         return true;
     }
@@ -302,7 +314,7 @@ static bool aps_data_indication_handler(const ezb_apsde_data_ind_t *ind)
 
     if (event_code == EVENT_CMD_RESPONSE) {
         s_zcl_return_code = (payload_len > 10) ? payload[10] : 0xFF;
-        xEventGroupSetBits(s_zcl_events, ZCL_ACK_BIT);
+        xEventGroupSetBits(s_zcl_events, ZCL_RESP_BIT);
         ESP_LOGI(TAG, "← ZCL CMD_RESPONSE (APS-unsecured) rc=0x%02x", s_zcl_return_code);
         return true;
     }
@@ -367,12 +379,10 @@ static esp_err_t core_action_handler(esp_zb_core_action_callback_id_t callback_i
     if (callback_id == ESP_ZB_CORE_CMD_DEFAULT_RESP_CB_ID) {
         const esp_zb_zcl_cmd_default_resp_message_t *resp =
             (const esp_zb_zcl_cmd_default_resp_message_t *)message;
-        ESP_LOGI(TAG, "ZCL Default Response: resp_to_cmd=0x%02x status=0x%02x",
+        ESP_LOGI(TAG, "ZCL Default Response: resp_to_cmd=0x%02x status=0x%02x (MAC only, not app ACK)",
                  resp->resp_to_cmd, resp->status_code);
-        if (resp->resp_to_cmd == ZCL_CMD_ID) {
-            s_zcl_return_code = resp->status_code;
-            xEventGroupSetBits(s_zcl_events, ZCL_ACK_BIT);
-        }
+        /* Do not set ZCL_RESP_BIT here — this is a MAC-level default response, not the
+         * printer's application ACK. Wait for EVENT_CMD_RESPONSE (cmd response 0x0080). */
         return ESP_OK;
     }
 
@@ -410,8 +420,8 @@ static esp_err_t core_action_handler(esp_zb_core_action_callback_id_t callback_i
 
     if (event_code == EVENT_CMD_RESPONSE) {
         s_zcl_return_code = (payload_len > 10) ? payload[10] : 0xFF;
-        xEventGroupSetBits(s_zcl_events, ZCL_ACK_BIT);
-        ESP_LOGI(TAG, "ZCL ACK rc=0x%02x", s_zcl_return_code);
+        xEventGroupSetBits(s_zcl_events, ZCL_RESP_BIT);
+        ESP_LOGI(TAG, "ZCL CMD_RESPONSE rc=0x%02x", s_zcl_return_code);
         return ESP_OK;
     }
 
@@ -440,7 +450,66 @@ static esp_err_t core_action_handler(esp_zb_core_action_callback_id_t callback_i
     return ESP_OK;
 }
 
+/* ----- APS data confirm (MAC-delivery confirmation) ----- */
+
+/*
+ * Fires when an outgoing APS frame finishes delivery (after any APS retries),
+ * carrying the final MAC-delivery status. Equivalent to the original bridge's
+ * messageSentHandler → _pending_sent. The print loop waits for this BEFORE the
+ * printer's CMD_RESPONSE so a block's APS transaction is fully settled before the
+ * next block is sent (prevents retransmission duplicates → rc=0x20 desync).
+ * Only our custom-cluster block sends matter here; ignore other clusters' confirms.
+ */
+static void aps_data_confirm_handler(const ezb_apsde_data_confirm_t *confirm)
+{
+    if (confirm->cluster_id != CLUSTER_ID || confirm->profile_id != PROFILE_ID) {
+        return;
+    }
+    static bool first = true;
+    if (first) {
+        ESP_LOGI(TAG, "APS data-confirm callback active (status=0x%02x)", confirm->status);
+        first = false;
+    }
+    s_aps_confirm_status = confirm->status;
+    xEventGroupSetBits(s_zcl_events, APS_SENT_BIT);
+}
+
 /* ----- send print job ----- */
+
+static bool do_send_block(uint16_t short_addr, uint8_t block_id,
+                           const uint8_t *data, size_t data_size)
+{
+    /* Send via the raw APSDE-DATA request (not the high-level ZCL custom-cluster API):
+     * only this path triggers ezb_apsde_data_confirm_handler — the MAC-delivery confirm
+     * we wait on, equivalent to the original bridge's ezspSendUnicast + messageSentHandler.
+     *
+     * Build the ZCL frame exactly as the original api.pyc.py _blockingWrite:
+     *   [FC=0x05][mfr_id LE][seq][cmd=0x01][block_id][data...]
+     * seq = the last ZCL sequence number received from the printer
+     * (original _incomingZclSequenceNumber), not an independent counter.
+     *
+     * tx_options ACK_TX|FRAG_PERMITTED == EMBER_APS_OPTION_RETRY|EMBER_APS_OPTION_FRAGMENT. */
+    uint8_t frame[ZCL_HEADER_LEN + MAX_BLOCK_SIZE];
+    size_t  frame_len = build_zcl_frame(block_id, data, data_size, s_incoming_zcl_seq, frame);
+
+    ezb_apsde_data_req_t req = {
+        .dst_address  = { .addr_mode = EZB_ADDR_MODE_SHORT, .u.short_addr = short_addr },
+        .src_endpoint = ZB_ENDPOINT,
+        .dst_endpoint = ZB_ENDPOINT,
+        .cluster_id   = CLUSTER_ID,
+        .profile_id   = PROFILE_ID,
+        .radius       = 0,   /* 0 = stack default max radius (original leaves radius unset) */
+        .tx_options   = EZB_APSDE_TX_OPT_ACK_TX | EZB_APSDE_TX_OPT_FRAG_PERMITTED,
+        .asdu_length  = frame_len,
+        .asdu         = frame,
+    };
+
+    esp_zb_lock_acquire(portMAX_DELAY);
+    ezb_err_t err = ezb_apsde_data_request(&req);
+    esp_zb_lock_release();
+
+    return err == EZB_ERR_NONE;
+}
 
 bool zigbee_send_print_job(const uint8_t eui64_le[8],
                            const uint8_t **blocks, const size_t *block_sizes,
@@ -452,68 +521,73 @@ bool zigbee_send_print_job(const uint8_t eui64_le[8],
         return false;
     }
 
+    /* Faithful reproduction of the original Berg bridge api.pyc.py _blockingWrite.
+     *
+     * Per block, up to 4 attempts (APP_MAX_WRITE_ATTEMPTS) 1.0s apart (APP_RETRY_DELAY):
+     *   1. send the block (block_id byte + <=512 data) as a fragmented unicast;
+     *   2. wait for the APS delivery confirm (APS_SENT_BIT, 5s) FIRST — the original
+     *      _pending_sent. Waiting for the whole APS transaction (incl. retries) to
+     *      settle before the next block is what prevents retransmissions of a slow
+     *      block from arriving as duplicates and desyncing the printer's expected-
+     *      block counter (the rc=0x20 cascade);
+     *   3. then wait for the printer CMD_RESPONSE (ZCL_RESP_BIT, 5s) — _pending_response.
+     *   4. rc=0x00 -> accepted. Any other rc (0x20 INVALID_SEQUENCE, 0x80 INVALID_SIZE,
+     *      0xE0 QUEUE_FULL) or timeout -> retry the SAME block (never advance).
+     * After 4 failed attempts, abort the whole job (the original returns the error
+     * code and stops; the server is then free to decide what to do). */
     uint8_t block_id = 0;
 
     for (int i = 0; i < n_blocks; i++) {
-        bool block_ok = false;
+        bool    block_ok = false;
+        uint8_t last_rc  = 0xFF;
+
         for (int attempt = 0; attempt < 4 && !block_ok; attempt++) {
-            if (attempt > 0) vTaskDelay(pdMS_TO_TICKS(1000));
+            if (attempt > 0) {
+                vTaskDelay(pdMS_TO_TICKS(1000));   /* APP_RETRY_DELAY */
+            }
 
-            /* Build payload: [block_id, data...]; SDK adds ZCL header */
-            uint8_t payload[1 + MAX_BLOCK_SIZE];
-            payload[0] = block_id;
-            memcpy(payload + 1, blocks[i], block_sizes[i]);
-            size_t payload_len = 1 + block_sizes[i];
+            xEventGroupClearBits(s_zcl_events, APS_SENT_BIT | ZCL_RESP_BIT);
+            s_zcl_return_code = 0xFF;
 
-            esp_zb_zcl_custom_cluster_cmd_req_t req = {
-                .zcl_basic_cmd = {
-                    .dst_addr_u.addr_short = short_addr,
-                    .dst_endpoint          = ZB_ENDPOINT,
-                    .src_endpoint          = ZB_ENDPOINT,
-                },
-                .address_mode    = ESP_ZB_APS_ADDR_MODE_16_ENDP_PRESENT,
-                .profile_id      = PROFILE_ID,
-                .cluster_id      = CLUSTER_ID,
-                .manuf_specific  = 1,
-                .direction       = ESP_ZB_ZCL_CMD_DIRECTION_TO_SRV,
-                .dis_default_resp = wait_for_ack ? 0 : 1,
-                .manuf_code      = MANUFACTURER_ID,
-                .custom_cmd_id   = ZCL_CMD_ID,
-                .data.type       = ESP_ZB_ZCL_ATTR_TYPE_OCTET_STRING,
-                .data.value      = payload,
-                .data.size       = payload_len,
-            };
-
-            xEventGroupClearBits(s_zcl_events, ZCL_ACK_BIT);
-            s_zcl_seq = (s_zcl_seq + 1) & 0xFF;
-
-            esp_zb_lock_acquire(portMAX_DELAY);
-            uint8_t tsn = esp_zb_zcl_custom_cluster_cmd_req(&req);
-            esp_zb_lock_release();
-
-            if (tsn == ESP_ZB_ZCL_INVALID_TSN) {
-                ESP_LOGW(TAG, "Block %d send failed (attempt %d)", i, attempt + 1);
+            if (!do_send_block(short_addr, block_id, blocks[i], block_sizes[i])) {
+                ESP_LOGW(TAG, "Block %d/%d send failed (attempt %d)", i + 1, n_blocks, attempt + 1);
                 continue;
             }
 
-            if (wait_for_ack) {
-                EventBits_t bits = xEventGroupWaitBits(s_zcl_events, ZCL_ACK_BIT,
-                                                       pdTRUE, pdFALSE, pdMS_TO_TICKS(5000));
-                if (!(bits & ZCL_ACK_BIT)) {
-                    ESP_LOGW(TAG, "Block %d ACK timeout (attempt %d)", i, attempt + 1);
-                    continue;
-                }
-                if (s_zcl_return_code != ZCL_RETURN_OK) {
-                    ESP_LOGW(TAG, "Block %d rejected rc=0x%02x (attempt %d)",
-                             i, s_zcl_return_code, attempt + 1);
-                    continue;
-                }
+            if (!wait_for_ack) { block_ok = true; break; }
+
+            /* Phase 1: MAC delivery confirm (original _pending_sent, 5s) */
+            EventBits_t sent = xEventGroupWaitBits(s_zcl_events, APS_SENT_BIT,
+                                                   pdFALSE, pdFALSE, pdMS_TO_TICKS(5000));
+            if (!(sent & APS_SENT_BIT)) {
+                ESP_LOGW(TAG, "Block %d/%d delivery-confirm timeout (attempt %d)",
+                         i + 1, n_blocks, attempt + 1);
+                continue;  /* retry same block */
             }
-            block_ok = true;
+
+            /* Phase 2: printer application response (original _pending_response, 5s) */
+            EventBits_t resp = xEventGroupWaitBits(s_zcl_events, ZCL_RESP_BIT,
+                                                   pdTRUE, pdFALSE, pdMS_TO_TICKS(5000));
+            if (!(resp & ZCL_RESP_BIT)) {
+                ESP_LOGW(TAG, "Block %d/%d response timeout (attempt %d)",
+                         i + 1, n_blocks, attempt + 1);
+                continue;  /* retry same block */
+            }
+
+            last_rc = s_zcl_return_code;
+            if (last_rc == ZCL_RETURN_OK) {
+                ESP_LOGI(TAG, "Block %d/%d ok", i + 1, n_blocks);
+                block_ok = true;
+            } else {
+                /* rc 0x20/0x80/0xE0: resend the SAME block (matches original) */
+                ESP_LOGW(TAG, "Block %d/%d rc=0x%02x (attempt %d)",
+                         i + 1, n_blocks, last_rc, attempt + 1);
+            }
         }
 
         if (!block_ok) {
-            ESP_LOGE(TAG, "Block %d failed after 4 attempts", i);
+            ESP_LOGE(TAG, "Block %d/%d failed after 4 attempts (last rc=0x%02x), aborting print",
+                     i + 1, n_blocks, last_rc);
             return false;
         }
 
@@ -763,7 +837,7 @@ void zigbee_init(void)
 {
     uint32_t channel_mask = zigbee_channel_mask(ZIGBEE_PRIMARY_CHANNEL);
 
-    s_zcl_events      = xEventGroupCreate();
+    s_zcl_events        = xEventGroupCreate();
     s_network_ready_sem = xSemaphoreCreateBinary();
 
     esp_zb_platform_config_t platform_cfg = {
@@ -792,6 +866,7 @@ void zigbee_init(void)
     esp_zb_core_action_handler_register(core_action_handler);
     ezb_zcl_raw_command_handler_register(zcl_raw_frame_handler);
     ezb_apsde_data_indication_handler_register(aps_data_indication_handler);
+    ezb_apsde_data_confirm_handler_register(aps_data_confirm_handler);
 
     esp_zb_basic_cluster_cfg_t basic_cfg = {
         .zcl_version = ESP_ZB_ZCL_BASIC_ZCL_VERSION_DEFAULT_VALUE,

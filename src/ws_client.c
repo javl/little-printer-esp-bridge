@@ -32,6 +32,19 @@ static uint8_t                       s_legacy_mode   = LP_LEGACY_MODE;
 static char  *s_ws_buf     = NULL;
 static size_t s_ws_buf_cap = 0;
 
+/* Streaming state for print messages too large to buffer as raw JSON */
+#define WS_STREAM_THRESHOLD 65536
+typedef enum { WS_STREAM_NONE, WS_STREAM_PRINT, WS_STREAM_ERROR } ws_stream_t;
+static ws_stream_t  s_stream_state;
+static PrintJob     s_stream_job;
+static uint8_t     *s_stream_buf;
+static size_t       s_stream_cap;
+static size_t       s_stream_pos;
+static int          s_stream_total;
+static char         s_b64_carry[4];
+static int          s_b64_carry_len;
+static bool         s_in_payload;
+
 static bool ws_uri_uses_loopback(const char *uri)
 {
     return uri && (strstr(uri, "://127.0.0.1") != NULL ||
@@ -83,7 +96,10 @@ static void ws_send_json(cJSON *root)
     char *text = cJSON_PrintUnformatted(root);
     cJSON_Delete(root);
     if (text) {
-        esp_websocket_client_send_text(s_client, text, strlen(text), pdMS_TO_TICKS(2000));
+        /* Short timeout: this may be called from zigbee_task (via g_printer_event_cb).
+         * A long block here stalls APS processing, causing retransmissions and
+         * printer block-counter resets. Drop the send if WiFi/WS is busy. */
+        esp_websocket_client_send_text(s_client, text, strlen(text), pdMS_TO_TICKS(10));
         free(text);
     }
 }
@@ -451,6 +467,155 @@ static void drain_join_queue(void)
 }
 #endif /* !DISABLE_ZIGBEE */
 
+/* ----- streaming helpers ----- */
+
+/* Find needle in a memory region (no null terminator required). */
+static const char *mem_find(const char *hay, size_t hay_len,
+                             const char *needle, size_t needle_len)
+{
+    if (needle_len == 0 || needle_len > hay_len) return NULL;
+    for (size_t i = 0; i <= hay_len - needle_len; i++) {
+        if (memcmp(hay + i, needle, needle_len) == 0) return hay + i;
+    }
+    return NULL;
+}
+
+/* Extract a JSON string value by key from an unterminated buffer.
+ * Handles both "key":"value" and "key": "value" (Python json.dumps default). */
+static bool extract_json_str(const char *buf, size_t len, const char *key,
+                               char *out, size_t out_max)
+{
+    char pattern[80];
+    for (int sp = 0; sp <= 1; sp++) {
+        int plen = snprintf(pattern, sizeof(pattern),
+                            sp ? "\"%s\": \"" : "\"%s\":\"", key);
+        const char *p = mem_find(buf, len, pattern, (size_t)plen);
+        if (!p) continue;
+        p += plen;
+        size_t remain = len - (size_t)(p - buf);
+        const char *e = memchr(p, '"', remain);
+        if (!e) continue;
+        size_t slen = (size_t)(e - p);
+        if (slen >= out_max) slen = out_max - 1;
+        memcpy(out, p, slen);
+        out[slen] = '\0';
+        return true;
+    }
+    return false;
+}
+
+/* Extract a JSON integer value by key (handles both "key":N and "key": N). */
+static bool extract_json_int(const char *buf, size_t len, const char *key,
+                              char *out, size_t out_max)
+{
+    char pattern[80];
+    for (int sp = 0; sp <= 1; sp++) {
+        int plen = snprintf(pattern, sizeof(pattern),
+                            sp ? "\"%s\": " : "\"%s\":", key);
+        const char *p = mem_find(buf, len, pattern, (size_t)plen);
+        if (!p) continue;
+        p += plen;
+        if (*p == '"') continue;  /* string value — use extract_json_str instead */
+        size_t remain = len - (size_t)(p - buf);
+        size_t slen = 0;
+        while (slen < remain && slen < out_max - 1 && p[slen] >= '0' && p[slen] <= '9')
+            slen++;
+        if (slen == 0) continue;
+        memcpy(out, p, slen);
+        out[slen] = '\0';
+        return true;
+    }
+    return false;
+}
+
+/* Decode base64 chars into s_stream_buf, stopping at closing '"'. Returns true when done. */
+static bool stream_b64_feed(const char *data, size_t len)
+{
+    for (size_t i = 0; i < len; i++) {
+        char c = data[i];
+        if (c == '"') return true;
+        if ((unsigned char)c <= ' ') continue;
+        s_b64_carry[s_b64_carry_len++] = c;
+        if (s_b64_carry_len == 4) {
+            size_t out_len = 0;
+            uint8_t tmp[3];
+            if (mbedtls_base64_decode(tmp, sizeof(tmp), &out_len,
+                                      (uint8_t *)s_b64_carry, 4) == 0
+                && s_stream_pos + out_len <= s_stream_cap) {
+                memcpy(s_stream_buf + s_stream_pos, tmp, out_len);
+                s_stream_pos += out_len;
+            }
+            s_b64_carry_len = 0;
+        }
+    }
+    return false;
+}
+
+static void stream_reset(void)
+{
+    free(s_stream_buf);
+    s_stream_buf    = NULL;
+    s_stream_state  = WS_STREAM_NONE;
+    s_stream_cap    = 0;
+    s_stream_pos    = 0;
+    s_stream_total  = 0;
+    s_b64_carry_len = 0;
+    s_in_payload    = false;
+    memset(&s_stream_job, 0, sizeof(s_stream_job));
+}
+
+static void stream_dispatch(void)
+{
+    /* Flush any remaining carry bytes (handles unpadded base64 tail) */
+    if (s_b64_carry_len > 0) {
+        while (s_b64_carry_len < 4) s_b64_carry[s_b64_carry_len++] = '=';
+        size_t out_len = 0;
+        uint8_t tmp[3];
+        if (mbedtls_base64_decode(tmp, sizeof(tmp), &out_len,
+                                  (uint8_t *)s_b64_carry, 4) == 0
+            && s_stream_pos + out_len <= s_stream_cap) {
+            memcpy(s_stream_buf + s_stream_pos, tmp, out_len);
+            s_stream_pos += out_len;
+        }
+        s_b64_carry_len = 0;
+    }
+
+    ESP_LOGI(TAG, "← stream print (cmd=%s) %zu bytes", s_stream_job.command_id, s_stream_pos);
+    s_stream_job.payload     = s_stream_buf;
+    s_stream_job.payload_len = s_stream_pos;
+    s_stream_buf = NULL;  /* hand off ownership to print_task */
+
+    if (xQueueSend(g_print_queue, &s_stream_job, pdMS_TO_TICKS(1000)) != pdTRUE) {
+        ESP_LOGE(TAG, "print_queue full, dropping stream job");
+        free(s_stream_job.payload);
+        cJSON *ack = cJSON_CreateObject();
+        if (s_legacy_mode) {
+            char be[17];
+            eui64_to_be(s_stream_job.eui64_le, be);
+            cJSON_AddStringToObject(ack, "type",           "DeviceCommandResponse");
+            cJSON_AddStringToObject(ack, "bridge_address", s_bridge_addr);
+            cJSON_AddStringToObject(ack, "device_address", be);
+            if (s_stream_job.command_id[0]) {
+                char *end;
+                long id = strtol(s_stream_job.command_id, &end, 10);
+                cJSON_AddNumberToObject(ack, "command_id",
+                    (*end == '\0') ? (double)id : (double)0);
+            }
+            cJSON_AddNumberToObject(ack, "return_code", 0xE0);
+            cJSON_AddNumberToObject(ack, "timestamp",   0);
+        } else {
+            cJSON_AddStringToObject(ack, "type", "print_ack");
+            if (s_stream_job.command_id[0])
+                cJSON_AddStringToObject(ack, "command_id", s_stream_job.command_id);
+            cJSON_AddBoolToObject(ack, "success", false);
+        }
+        ws_send_json(ack);
+    }
+    s_stream_state = WS_STREAM_NONE;
+    s_stream_cap   = 0;
+    s_stream_pos   = 0;
+}
+
 /* Accumulate a (potentially multi-chunk) text frame and dispatch when complete.
  * ESP-IDF splits messages larger than buffer_size into multiple DATA events,
  * all with op_code=1 but different payload_offset values. */
@@ -458,7 +623,88 @@ static void ws_data_accumulate(const esp_websocket_event_data_t *d)
 {
     if (d->data_len <= 0) return;
 
+    size_t offset = (size_t)d->payload_offset;
+    size_t chunk  = (size_t)d->data_len;
+
+    /* Handle ongoing stream */
+    if (s_stream_state == WS_STREAM_PRINT) {
+        if (s_in_payload) {
+            bool done = stream_b64_feed(d->data_ptr, chunk);
+            if (done || offset + chunk >= (size_t)s_stream_total)
+                stream_dispatch();
+        } else {
+            /* Still scanning for the payload key */
+            const char *pkey    = s_legacy_mode ? "\"binary_payload\":\"" : "\"payload\":\"";
+            size_t      pkey_len = strlen(pkey);
+            const char *pp      = mem_find(d->data_ptr, chunk, pkey, pkey_len);
+            if (pp) {
+                s_in_payload = true;
+                pp += pkey_len;
+                bool done = stream_b64_feed(pp, chunk - (size_t)(pp - d->data_ptr));
+                if (done || offset + chunk >= (size_t)s_stream_total)
+                    stream_dispatch();
+            } else if (offset + chunk >= (size_t)s_stream_total) {
+                ESP_LOGE(TAG, "stream: payload field not found");
+                stream_reset();
+            }
+        }
+        return;
+    }
+
+    if (s_stream_state == WS_STREAM_ERROR) {
+        if (offset + chunk >= (size_t)s_stream_total)
+            s_stream_state = WS_STREAM_NONE;
+        return;
+    }
+
+    /* First chunk of a new message */
     if (d->payload_offset == 0) {
+        stream_reset();
+
+        /* Route ALL print messages through streaming — never buffer their raw JSON.
+         * This avoids holding both the raw JSON and the decoded binary in RAM at once. */
+        bool is_print = s_legacy_mode
+            ? mem_find(d->data_ptr, chunk, "\"DeviceCommand\"", 15) != NULL
+            : mem_find(d->data_ptr, chunk, "\"print\"", 7) != NULL;
+
+        if (is_print) {
+            char dev_str[17] = {0};
+            bool got_dev = extract_json_str(d->data_ptr, chunk,
+                                             "device_address", dev_str, sizeof(dev_str));
+            if (!extract_json_str(d->data_ptr, chunk, "command_id",
+                                   s_stream_job.command_id, sizeof(s_stream_job.command_id))) {
+                extract_json_int(d->data_ptr, chunk, "command_id",
+                                  s_stream_job.command_id, sizeof(s_stream_job.command_id));
+            }
+            if (got_dev)
+                be_to_eui64(dev_str, s_stream_job.eui64_le);
+
+            size_t decoded_cap = (size_t)d->payload_len * 3 / 4 + 4;
+            s_stream_buf = malloc(decoded_cap);
+            if (!s_stream_buf) {
+                ESP_LOGE(TAG, "stream: OOM for decoded buffer (%zu B)", decoded_cap);
+                s_stream_state = WS_STREAM_ERROR;
+                s_stream_total = d->payload_len;
+                return;
+            }
+            s_stream_cap   = decoded_cap;
+            s_stream_total = d->payload_len;
+            s_stream_state = WS_STREAM_PRINT;
+
+            const char *pkey     = s_legacy_mode ? "\"binary_payload\":\"" : "\"payload\":\"";
+            size_t      pkey_len = strlen(pkey);
+            const char *pp       = mem_find(d->data_ptr, chunk, pkey, pkey_len);
+            if (pp) {
+                s_in_payload = true;
+                pp += pkey_len;
+                bool done = stream_b64_feed(pp, chunk - (size_t)(pp - d->data_ptr));
+                if (done || chunk >= (size_t)d->payload_len)
+                    stream_dispatch();
+            }
+            return;
+        }
+
+        /* Non-print message: buffer the full JSON (always small) */
         size_t need = (size_t)d->payload_len + 1;
         if (need > s_ws_buf_cap) {
             free(s_ws_buf);
@@ -472,10 +718,9 @@ static void ws_data_accumulate(const esp_websocket_event_data_t *d)
         }
     }
 
+    /* Buffered path for small messages */
     if (!s_ws_buf) return;
 
-    size_t offset = (size_t)d->payload_offset;
-    size_t chunk  = (size_t)d->data_len;
     if (offset + chunk > s_ws_buf_cap - 1) {
         ESP_LOGW(TAG, "WS reassembly overflow");
         return;
@@ -515,6 +760,7 @@ static void ws_event_handler(void *arg, esp_event_base_t base,
         s_connected = false;
         s_bridge_online_sent = false;
         led_state_set(LED_WIFI_CONNECTING);
+        stream_reset();
         break;
 
     case WEBSOCKET_EVENT_DATA:

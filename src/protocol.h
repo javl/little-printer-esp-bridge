@@ -17,10 +17,14 @@
 #define EVENT_HEARTBEAT    0x0001
 #define EVENT_DID_PRINT    0x0002
 #define EVENT_DID_POWER_ON 0x0003
-#define EVENT_CMD_RESPONSE 0x0080
+#define EVENT_CMD_RESPONSE 0x0080  /* printer ACK for each block; check payload[10] for status (0x00 = ok) */
 
-/* ZCL ACK return code: success */
-#define ZCL_RETURN_OK      0x00
+/* Printer block-delivery return codes (payload[10] of EVENT_CMD_RESPONSE).
+ * Canonical values from the original Berg firmware (device_command.pyc.py). */
+#define ZCL_RETURN_OK               0x00  /* RSP_SUCCESS: block accepted */
+#define ZCL_RETURN_INVALID_SEQUENCE 0x20  /* RSP_INVALID_SEQUENCE: wrong block_id (printer ahead/reset) */
+#define ZCL_RETURN_INVALID_SIZE     0x80  /* RSP_INVALID_SIZE: block size not accepted */
+#define ZCL_RETURN_QUEUE_FULL       0xE0  /* RSP_QUEUE_FULL: printer internal queue full */
 
 /*
  * Build a ZCL frame into `out`. Returns total length written.

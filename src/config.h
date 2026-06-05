@@ -49,9 +49,16 @@
 /* Match the reference bridge's coordinator radio power. */
 #define ZIGBEE_TX_POWER_DBM 8
 
-/* Match the reference bridge's APS fragmentation settings. */
+/* APS fragmentation settings. window_size=1 causes the printer to stop responding
+ * (does not support single-fragment window ACKs). Keep at 8.
+ * FRAGMENT_DELAY_MS has no effect here (only one window per block). */
 #define ZIGBEE_FRAGMENT_WINDOW_SIZE 8
-#define ZIGBEE_FRAGMENT_DELAY_MS 0
+#define ZIGBEE_FRAGMENT_DELAY_MS 50
+
+/* Inter-block pause. Print delivery (zigbee_send_print_job) is paced by waiting for
+ * each block's APS delivery confirm + printer response before sending the next, as
+ * the original Berg bridge does, so no fixed delay is needed. Set > 0 only for debugging. */
+#define ZIGBEE_INTERBLOCK_DELAY_MS 0
 
 /* Match the Python bridge default: leave empty to use the stack default key. */
 #define ZIGBEE_NETWORK_KEY_HEX ""
@@ -65,7 +72,7 @@
 
 /* LED: WS2812 RGB on DevKitC-1 (GPIO8), simple active-low LED on Seeed XIAO (GPIO15) */
 #ifdef BOARD_SEEED_XIAO
-#define LED_STATUS_GPIO  15
+#define LED_STATUS_GPIO  19
 #else
 #define LED_STATUS_GPIO  8
 #endif

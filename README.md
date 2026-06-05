@@ -78,3 +78,30 @@ The merged binary is written to:
 ```
 
 Use this file in your esp-web-tools manifest at offset `0`.
+
+## Little Printer ZCL protocol notes
+
+### CMD_RESPONSE return codes
+
+The printer sends two types of cluster-specific ZCL responses on cluster `0xFF00` (manufacturer `0x1002`):
+
+| Event code | Meaning |
+|------------|---------|
+| `0x0080`   | `EVENT_CMD_RESPONSE` — printer's response for each block; see return code (byte 10) for success/error |
+
+The return code is at byte offset 10 of the ZCL payload:
+
+| Return code | Constant | Meaning |
+|-------------|----------|---------|
+| `0x00` | `RSP_SUCCESS` | Block accepted |
+| `0x01` | `RSP_EUI64_NOT_FOUND` | Device not found |
+| `0x02` | `RSP_FAILED_NETWORK` | Network error |
+| `0x20` | `RSP_INVALID_SEQUENCE` | Wrong block ID (printer has moved on or reset state) |
+| `0x80` | `RSP_INVALID_SIZE` | Block size not accepted |
+| `0x81` | `RSP_INVALID_DEVICETYPE` | Wrong device type |
+| `0x82` | `RSP_FILESYSTEM_ERROR` | Printer filesystem error |
+| `0xE0` | `RSP_QUEUE_FULL` | Printer internal queue full |
+
+Source: decompiled Berg Cloud bridge (`device_command.pyc.py`).
+
+The ZCL Default Response (standard ZCL general command `0x0B`) is sent immediately by the printer on receipt and signals MAC-layer delivery only, NOT block processing. Do not use it as an application-level ACK.
