@@ -19,7 +19,8 @@ static EventGroupHandle_t s_wifi_event_group;
 #define WIFI_FAIL_BIT      BIT1
 #define MAX_RETRY          10
 
-static int s_retry = 0;
+static int  s_retry  = 0;
+static bool s_inited = false;
 
 static void event_handler(void *arg, esp_event_base_t event_base,
                            int32_t event_id, void *event_data)
@@ -41,8 +42,11 @@ static void event_handler(void *arg, esp_event_base_t event_base,
     }
 }
 
-void wifi_init_sta(void)
+/* One-time STA stack bring-up. Safe to call more than once. */
+void wifi_sta_init_once(void)
 {
+    if (s_inited) return;
+
     s_wifi_event_group = xEventGroupCreate();
     esp_netif_init();
     esp_event_loop_create_default();
@@ -58,11 +62,15 @@ void wifi_init_sta(void)
     esp_event_handler_instance_register(IP_EVENT, IP_EVENT_STA_GOT_IP,
                                         &event_handler, NULL, &inst_got_ip);
 
-    char ssid[33]     = WIFI_SSID;
-    char pass[65]     = WIFI_PASS;
-    char url_tmp[129], sub_tmp[65];
-    nvs_config_load_wifi(ssid, pass, url_tmp, sub_tmp, NULL);
+    esp_wifi_set_mode(WIFI_MODE_STA);
+    esp_wifi_start();
+    esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
+    s_inited = true;
+}
 
+/* Apply credentials and kick off a (non-blocking) connect attempt. */
+static void wifi_apply_and_connect(const char *ssid, const char *pass)
+{
     wifi_config_t wifi_cfg = {
         .sta = {
             .threshold.authmode = WIFI_AUTH_WPA2_PSK,
@@ -71,12 +79,38 @@ void wifi_init_sta(void)
     strlcpy((char *)wifi_cfg.sta.ssid,     ssid, sizeof(wifi_cfg.sta.ssid));
     strlcpy((char *)wifi_cfg.sta.password, pass, sizeof(wifi_cfg.sta.password));
 
-    esp_wifi_set_mode(WIFI_MODE_STA);
+    xEventGroupClearBits(s_wifi_event_group, WIFI_CONNECTED_BIT | WIFI_FAIL_BIT);
+    s_retry = 0;
     esp_wifi_set_config(WIFI_IF_STA, &wifi_cfg);
-    esp_wifi_start();
-    esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
     esp_wifi_connect();
     ESP_LOGI(TAG, "Connecting to %s...", ssid);
+}
+
+void wifi_init_sta(void)
+{
+    wifi_sta_init_once();
+
+    char ssid[33]     = WIFI_SSID;
+    char pass[65]     = WIFI_PASS;
+    char url_tmp[129], sub_tmp[65];
+    nvs_config_load_wifi(ssid, pass, url_tmp, sub_tmp, NULL);
+
+    wifi_apply_and_connect(ssid, pass);
+}
+
+bool wifi_connect_blocking(const char *ssid, const char *pass)
+{
+    wifi_sta_init_once();
+    wifi_apply_and_connect(ssid, pass);
+
+    EventBits_t bits = xEventGroupWaitBits(s_wifi_event_group,
+                                           WIFI_CONNECTED_BIT | WIFI_FAIL_BIT,
+                                           pdFALSE, pdFALSE, portMAX_DELAY);
+    if (bits & WIFI_CONNECTED_BIT) return true;
+
+    /* Stop retrying so the radio goes idle until the next attempt. */
+    esp_wifi_disconnect();
+    return false;
 }
 
 void wifi_wait_connected(void)
@@ -85,8 +119,14 @@ void wifi_wait_connected(void)
                                            WIFI_CONNECTED_BIT | WIFI_FAIL_BIT,
                                            pdFALSE, pdFALSE, portMAX_DELAY);
     if (bits & WIFI_FAIL_BIT) {
+#if ENABLE_CAPTIVE_PORTAL
         ESP_LOGE(TAG, "WiFi failed — clearing credentials and restarting into setup");
         nvs_config_clear_wifi();
+#else
+        /* No captive portal: keep credentials and reboot to retry. A genuinely
+         * wrong password can be re-set over USB via Improv (always listening). */
+        ESP_LOGE(TAG, "WiFi failed — rebooting to retry (credentials kept)");
+#endif
         led_state_set(LED_ERROR);
         vTaskDelay(pdMS_TO_TICKS(2000));
         esp_restart();

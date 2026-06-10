@@ -22,6 +22,13 @@
 #define WIFI_SSID        ""
 #define WIFI_PASS        ""
 
+/* Captive portal: 1 = SoftAP "LittlePrinter-Setup" config page + BOOT-button
+ * credential reset are available. 0 = no captive portal and no reset button;
+ * Wi-Fi credentials are set only via Improv serial (the server's "Configure
+ * Wi-Fi" button) and server URL/subprotocol use the defaults above.
+ * Improv serial provisioning is always available regardless of this flag. */
+#define ENABLE_CAPTIVE_PORTAL 0
+
 /* GPIO9 is the BOOT button on the Seeed XIAO ESP32-C6 (active-low, internal pull-up).
  * Press RST, release, then hold BOOT within the 5s window to enter setup mode. */
 #define SETUP_BUTTON_GPIO  9

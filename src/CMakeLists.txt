@@ -8,6 +8,7 @@ idf_component_register(
         "nvs_config.c"
         "led_state.c"
         "captive_portal.c"
+        "improv_serial.c"
     INCLUDE_DIRS "."
     REQUIRES
         nvs_flash
@@ -22,6 +23,7 @@ idf_component_register(
         esp_driver_rmt
         esp_http_server
         esp_driver_gpio
+        esp_driver_usb_serial_jtag
         app_update
     EMBED_TXTFILES
         "assets/form.html"

@@ -4,6 +4,7 @@
 #include "protocol.h"
 #include "led_state.h"
 #include "captive_portal.h"
+#include "improv_serial.h"
 #if !DISABLE_WIFI
 #include "wifi.h"
 #include "ws_client.h"
@@ -49,6 +50,7 @@ static void on_printer_event_debug(const uint8_t eui64_le[8], uint16_t event_cod
 
 /* ----- setup button task ----- */
 
+#if ENABLE_CAPTIVE_PORTAL
 static void setup_button_task(void *arg)
 {
     int held_ticks = 0;
@@ -68,6 +70,7 @@ static void setup_button_task(void *arg)
         vTaskDelay(pdMS_TO_TICKS(100));
     }
 }
+#endif /* ENABLE_CAPTIVE_PORTAL */
 
 #if !DISABLE_WIFI
 /* ----- print task ----- */
@@ -127,6 +130,11 @@ void app_main(void)
     led_state_init();
     nvs_config_init();
 
+    /* Improv serial provisioning is always available (server "Configure Wi-Fi"
+     * button over USB), independent of the captive portal. */
+    improv_serial_start();
+
+#if ENABLE_CAPTIVE_PORTAL
     gpio_config_t btn_cfg = {
         .pin_bit_mask = (1ULL << SETUP_BUTTON_GPIO),
         .mode         = GPIO_MODE_INPUT,
@@ -141,6 +149,16 @@ void app_main(void)
     if (!nvs_config_has_wifi()) {
         captive_portal_run(); /* does not return */
     }
+#else
+    /* No captive portal: wait for Improv to set credentials, then it reboots. */
+    if (!nvs_config_has_wifi()) {
+        ESP_LOGI(TAG, "No Wi-Fi config — waiting for Improv serial provisioning");
+        led_state_set(LED_ERROR);
+        while (1) {
+            vTaskDelay(pdMS_TO_TICKS(1000));
+        }
+    }
+#endif
 
 #if !DISABLE_ZIGBEE
     g_join_queue  = xQueueCreate(8, sizeof(PrinterJoinEvent));
