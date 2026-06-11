@@ -7,6 +7,7 @@
 #if !LP_LEGACY_MODE
 
 #define LP_SERVER_URL    "wss://littleprinter.jaspervanloenen.com/api/v1/connection"
+//#define LP_SERVER_URL    "ws://192.168.1.50:8000/api/v1/connection"
 #define LP_SUBPROTOCOL   "little-printer-v1"
 
 
@@ -58,9 +59,16 @@
 
 /* APS fragmentation settings. window_size=1 causes the printer to stop responding
  * (does not support single-fragment window ACKs). Keep at 8.
- * FRAGMENT_DELAY_MS has no effect here (only one window per block). */
+ *
+ * FRAGMENT_DELAY_MS is the inter-fragment spacing inside a window. A 512-byte
+ * block is ~7-8 radio fragments, so this delay is paid ~7x per block and is the
+ * dominant cost when sending large images. It paces the APS reassembly layer,
+ * NOT the printer's application block queue (which the per-block ACK wait in
+ * zigbee_send_print_job already protects), so lowering it is safe w.r.t. the
+ * rc=0x20 overload cascade. Was 50 (Zigbee spec default); 10 is ~3-4x faster.
+ * If the printer starts timing out / returning rc!=0x00 on blocks, raise it. */
 #define ZIGBEE_FRAGMENT_WINDOW_SIZE 8
-#define ZIGBEE_FRAGMENT_DELAY_MS 50
+#define ZIGBEE_FRAGMENT_DELAY_MS 10
 
 /* Inter-block pause. Print delivery (zigbee_send_print_job) is paced by waiting for
  * each block's APS delivery confirm + printer response before sending the next, as
@@ -69,6 +77,9 @@
 
 /* Match the Python bridge default: leave empty to use the stack default key. */
 #define ZIGBEE_NETWORK_KEY_HEX ""
+
+/* mDNS / DHCP hostname for this device. */
+#define LP_HOSTNAME "little-printer-esp-bridge"
 
 #define FIRMWARE_VERSION "1.0.0"
 #define FORCE_FACTORY_RESET 0
