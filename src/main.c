@@ -127,6 +127,7 @@ static void print_task(void *arg)
 void app_main(void)
 {
     vTaskDelay(pdMS_TO_TICKS(2000)); // delay to allow the serial monitor to reconnect after reset before logs start
+    ESP_LOGI(TAG, "Firmware version: %s", FIRMWARE_VERSION);
     led_state_init();
     nvs_config_init();
 

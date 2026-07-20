@@ -82,7 +82,7 @@
 /* mDNS / DHCP hostname for this device. */
 #define LP_HOSTNAME "little-printer-esp-bridge"
 
-#define FIRMWARE_VERSION "1.1.0"
+#define FIRMWARE_VERSION "1.1.1"
 #define FORCE_FACTORY_RESET 0
 
 /* Set to 1 to skip WiFi + WebSocket (Zigbee-only mode for testing). */
