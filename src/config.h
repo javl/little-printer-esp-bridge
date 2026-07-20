@@ -65,10 +65,11 @@
  * dominant cost when sending large images. It paces the APS reassembly layer,
  * NOT the printer's application block queue (which the per-block ACK wait in
  * zigbee_send_print_job already protects), so lowering it is safe w.r.t. the
- * rc=0x20 overload cascade. Was 50 (Zigbee spec default); 10 is ~3-4x faster.
+ * rc=0x20 overload cascade. The original Berg bridge sets it to 0
+ * (framework.pyc.py: EZSP_CONFIG_FRAGMENT_DELAY_MS = 0).
  * If the printer starts timing out / returning rc!=0x00 on blocks, raise it. */
 #define ZIGBEE_FRAGMENT_WINDOW_SIZE 8
-#define ZIGBEE_FRAGMENT_DELAY_MS 10
+#define ZIGBEE_FRAGMENT_DELAY_MS 0
 
 /* Inter-block pause. Print delivery (zigbee_send_print_job) is paced by waiting for
  * each block's APS delivery confirm + printer response before sending the next, as
@@ -81,7 +82,7 @@
 /* mDNS / DHCP hostname for this device. */
 #define LP_HOSTNAME "little-printer-esp-bridge"
 
-#define FIRMWARE_VERSION "1.0.0"
+#define FIRMWARE_VERSION "1.1.0"
 #define FORCE_FACTORY_RESET 0
 
 /* Set to 1 to skip WiFi + WebSocket (Zigbee-only mode for testing). */

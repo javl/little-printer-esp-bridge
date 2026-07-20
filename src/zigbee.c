@@ -41,6 +41,11 @@ static uint8_t s_aps_confirm_status = 0;    /* status from last APS data confirm
 /* Last ZCL sequence number received from the printer. The original bridge sends each
  * outgoing block with this value (framework.pyc.py _incomingZclSequenceNumber). */
 static uint8_t s_incoming_zcl_seq = 0;
+/* True only while zigbee_send_print_job is between sending a block and consuming its
+ * CMD_RESPONSE. A CMD_RESPONSE arriving while false is a stale/duplicate delivery
+ * (late ACK after a timeout, or an APS retry delivering a block twice) — the
+ * suspected trigger of the rc=0x20 expected-block-counter desync. */
+static volatile bool s_awaiting_cmd_response = false;
 
 #define MAX_DEVICES 8
 static struct { uint8_t eui64[8]; uint16_t short_addr; } s_addr_map[MAX_DEVICES];
@@ -313,9 +318,16 @@ static bool aps_data_indication_handler(const ezb_apsde_data_ind_t *ind)
     memcpy(&event_code, payload, 2);
 
     if (event_code == EVENT_CMD_RESPONSE) {
+        if (!s_awaiting_cmd_response) {
+            ESP_LOGW(TAG, "← STALE ZCL CMD_RESPONSE (no block awaiting) rc=0x%02x len=%zu",
+                     (payload_len > 10) ? payload[10] : 0xFF, payload_len);
+            ESP_LOG_BUFFER_HEX(TAG, payload, payload_len);
+            return true;
+        }
         s_zcl_return_code = (payload_len > 10) ? payload[10] : 0xFF;
         xEventGroupSetBits(s_zcl_events, ZCL_RESP_BIT);
-        ESP_LOGI(TAG, "← ZCL CMD_RESPONSE (APS-unsecured) rc=0x%02x", s_zcl_return_code);
+        ESP_LOGI(TAG, "← ZCL CMD_RESPONSE (APS-unsecured) rc=0x%02x len=%zu",
+                 s_zcl_return_code, payload_len);
         return true;
     }
 
@@ -419,6 +431,11 @@ static esp_err_t core_action_handler(esp_zb_core_action_callback_id_t callback_i
     memcpy(&event_code, payload, 2);
 
     if (event_code == EVENT_CMD_RESPONSE) {
+        if (!s_awaiting_cmd_response) {
+            ESP_LOGW(TAG, "STALE ZCL CMD_RESPONSE (no block awaiting) rc=0x%02x len=%zu",
+                     (payload_len > 10) ? payload[10] : 0xFF, payload_len);
+            return ESP_OK;
+        }
         s_zcl_return_code = (payload_len > 10) ? payload[10] : 0xFF;
         xEventGroupSetBits(s_zcl_events, ZCL_RESP_BIT);
         ESP_LOGI(TAG, "ZCL CMD_RESPONSE rc=0x%02x", s_zcl_return_code);
@@ -548,18 +565,21 @@ bool zigbee_send_print_job(const uint8_t eui64_le[8],
 
             xEventGroupClearBits(s_zcl_events, APS_SENT_BIT | ZCL_RESP_BIT);
             s_zcl_return_code = 0xFF;
+            s_awaiting_cmd_response = true;
 
             if (!do_send_block(short_addr, block_id, blocks[i], block_sizes[i])) {
+                s_awaiting_cmd_response = false;
                 ESP_LOGW(TAG, "Block %d/%d send failed (attempt %d)", i + 1, n_blocks, attempt + 1);
                 continue;
             }
 
-            if (!wait_for_ack) { block_ok = true; break; }
+            if (!wait_for_ack) { s_awaiting_cmd_response = false; block_ok = true; break; }
 
             /* Phase 1: MAC delivery confirm (original _pending_sent, 5s) */
             EventBits_t sent = xEventGroupWaitBits(s_zcl_events, APS_SENT_BIT,
                                                    pdFALSE, pdFALSE, pdMS_TO_TICKS(5000));
             if (!(sent & APS_SENT_BIT)) {
+                s_awaiting_cmd_response = false;
                 ESP_LOGW(TAG, "Block %d/%d delivery-confirm timeout (attempt %d)",
                          i + 1, n_blocks, attempt + 1);
                 continue;  /* retry same block */
@@ -568,6 +588,7 @@ bool zigbee_send_print_job(const uint8_t eui64_le[8],
             /* Phase 2: printer application response (original _pending_response, 5s) */
             EventBits_t resp = xEventGroupWaitBits(s_zcl_events, ZCL_RESP_BIT,
                                                    pdTRUE, pdFALSE, pdMS_TO_TICKS(5000));
+            s_awaiting_cmd_response = false;
             if (!(resp & ZCL_RESP_BIT)) {
                 ESP_LOGW(TAG, "Block %d/%d response timeout (attempt %d)",
                          i + 1, n_blocks, attempt + 1);
