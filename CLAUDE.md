@@ -6,6 +6,10 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ESP32-C6 firmware in C (ESP-IDF 5.5.0 / FreeRTOS) that bridges Zigbee printers to a Little Printer WebSocket server. Build system: PlatformIO wrapping IDF/CMake.
 
+## Ground truth
+This ESP32-C6 code is a port of the original Little Printer bridge firmware at: https://github.com/mnemonica/berg-bridge-dump/tree/master/DECOMPILED
+
+
 ## Commands
 
 ```bash
