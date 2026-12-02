@@ -2,7 +2,22 @@
 
 ESP32-C6 firmware that bridges a Little Printer to a WebSocket server over WiFi. Runs on the Seeed Studio XIAO ESP32-C6 or the ESP32-C6-DevKitC-1.
 
-See [CLAUDE.md](CLAUDE.md) for full architecture and build instructions.
+Designed to work with the [little-printer-server](https://github.com/javl/little-printer-server).
+
+
+## PLEASE READ THIS FIRST!
+I've waited a little while to open-source this because I wanted to prevent immediate fragmentation of the remaining Little Printer users when everyone hosts their own server. Hosting the only server and ESP firmware also meant users would let me know when they ran into issues, instead of simply creating a fix in their own branch.
+
+But in the end I think a lot of people would like to:
+
+ 1. make sure my code doesn't do anything sneaky
+ 2. own their own devices and services
+ 3. have access to all the code to prevent another mass extinction of Little Printers if my server were to disappear.
+
+So, feel free to use this code in any way you like, but please credit me/this version of the project when you share it further. And if you fix or add something all users can benefit from, feel free to create a pull request or open an issue to let me know!
+
+~ Jasper
+
 
 ## Quick start
 
