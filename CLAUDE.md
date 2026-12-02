@@ -6,6 +6,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ESP32-C6 firmware in C (ESP-IDF 5.5.0 / FreeRTOS) that bridges Zigbee printers to a Little Printer WebSocket server. Build system: PlatformIO wrapping IDF/CMake.
 
+Platform pinned to `espressif32@6.12.0` (= ESP-IDF 5.5.0). Do not unpin: espressif32 7.x/8.x ship ESP-IDF 6.x, which removed the built-in `json` component and breaks the build.
+
 ## Ground truth
 This ESP32-C6 code is a port of the original Little Printer bridge firmware at: https://github.com/mnemonica/berg-bridge-dump/tree/master/DECOMPILED
 
@@ -14,23 +16,25 @@ This ESP32-C6 code is a port of the original Little Printer bridge firmware at: 
 
 ```bash
 # Build
-pio run -e esp32-c6-devkitc-1
+pio run -e seeed_xiao_esp32c6_merged
 
 # Flash
-pio run -e esp32-c6-devkitc-1 --target upload
+pio run -e seeed_xiao_esp32c6_merged --target upload
 
 # Serial monitor (115200 baud)
-pio run -e esp32-c6-devkitc-1 --target monitor
+pio run -e seeed_xiao_esp32c6_merged --target monitor
 
 # Build + flash + monitor
-pio run -e esp32-c6-devkitc-1 --target upload && pio device monitor --baud 115200
+pio run -e seeed_xiao_esp32c6_merged --target upload && pio device monitor --baud 115200
 ```
 
 No automated tests — verify by flashing and observing serial output.
 
 ## Configuration
 
-Edit `src/config.h` before building: WiFi SSID/password and WebSocket server URL are hardcoded there. Server default: `ws://192.168.1.1:8000/api/v1/connection`.
+`src/config.h` holds the default WebSocket server URL/subprotocol, `LP_LEGACY_MODE` (Berg Cloud protocol), and `ENABLE_CAPTIVE_PORTAL` (default 0). WiFi credentials live in NVS, set via Improv serial (always on) or the captive portal when enabled; `WIFI_SSID`/`WIFI_PASS` in `config.h` are fallbacks only. Rebuild after changes.
+
+Build output: `.pio/build/seeed_xiao_esp32c6_merged/firmware.bin` (OTA) and `merged-firmware.bin` (offset 0, also copied to `output/` by `scripts/merge_firmware.py`).
 
 ## Architecture
 
@@ -63,7 +67,7 @@ Three FreeRTOS tasks communicate via queues and event groups:
 
 ## Key Files
 
-- `src/config.h` — WiFi credentials, server URL, firmware version
+- `src/config.h` — server URL, legacy mode, captive portal toggle, fallback WiFi credentials, firmware version
 - `src/main.c` — task/queue creation, callback wiring, WiFi init
 - `src/zigbee.c/h` — coordinator stack, ZCL frame RX/TX, link key install, address table
 - `src/ws_client.c/h` — WebSocket client, Little Printer protocol messages, exponential backoff reconnect
@@ -71,7 +75,7 @@ Three FreeRTOS tasks communicate via queues and event groups:
 - `src/nvs_config.c/h` — NVS read/write helpers
 - `src/wifi.c/h` — STA init with 10-retry logic
 - `sdkconfig.defaults` — Zigbee coordinator mode, native 802.15.4, WiFi SoftAP off
-- `platformio.ini` — single `esp32-c6-devkitc-1` environment
+- `platformio.ini` — single `seeed_xiao_esp32c6_merged` environment, platform pinned to `espressif32@6.12.0`
 
 ## Submodule
 
