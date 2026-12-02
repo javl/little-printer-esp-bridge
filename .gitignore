@@ -6,3 +6,5 @@ build/
 components/idf-extra-components/
 venv/
 output/
+sniffer/
+old_firmware/
